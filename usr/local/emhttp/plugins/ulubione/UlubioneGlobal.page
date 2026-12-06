@@ -1,0 +1,12 @@
+Menu="Buttons"
+Link="nav-user"
+---
+<?php
+$upVersion = '@VERSION@';
+$upCsrf = json_encode((string)($var['csrf_token'] ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+?>
+<link rel="stylesheet" href="/plugins/ulubione/assets/style.css?v=<?= $upVersion ?>">
+<script>
+  window.UP_CSRF_TOKEN = <?= $upCsrf ?>;
+</script>
+<script src="/plugins/ulubione/assets/app.js?v=<?= $upVersion ?>" defer></script>

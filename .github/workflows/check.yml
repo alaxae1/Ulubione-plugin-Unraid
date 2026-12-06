@@ -1,0 +1,25 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+      - name: Install xmllint
+        run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - name: Syntax
+        run: |
+          for f in usr/local/emhttp/plugins/ulubione/include/*.php tests/*.php; do php -l "$f"; done
+          node --check usr/local/emhttp/plugins/ulubione/assets/app.js
+          xmllint --noout ulubione.plg
+      - name: ulubione.plg zgodny ze źródłami
+        run: python3 tools/build_plg.py --check
+      - name: Tests
+        run: |
+          php tests/test_scan.php
+          php tests/test_plg.php
