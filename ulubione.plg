@@ -1,0 +1,2891 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+  <!ENTITY name      "ulubione">
+  <!ENTITY author    "alaxae1">
+  <!ENTITY version   "2026.12.06">
+  <!ENTITY launch    "Settings/Ulubione">
+  <!ENTITY gitURL    "https://raw.githubusercontent.com/alaxae1/Ulubione-plugin-Unraid/main">
+  <!ENTITY pluginURL "&gitURL;/ulubione.plg">
+  <!ENTITY emhttp    "/usr/local/emhttp/plugins/&name;">
+  <!ENTITY config    "/boot/config/plugins/&name;">
+]>
+
+<PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="https://github.com/alaxae1/Ulubione-plugin-Unraid/issues" icon="star" min="6.10.0">
+
+<CHANGES>
+###2026.12.06
+
+Naprawione:
+- **Lista wtyczek pomijała część zainstalowanych wtyczek** – skaner opierał się wyłącznie na stronach `.page`.
+  Teraz źródłem są pliki `.plg` (`/var/log/plugins`, `/boot/config/plugins`), więc widoczne są *wszystkie* wtyczki,
+  także te bez interfejsu WWW (wpis prowadzi do atrybutu `launch` lub strony Plugins).
+- Wtyczki, których główna strona ma `Type="xmenu"`, były całkowicie pomijane.
+- Sztywna lista wykluczeń (`dynamix*`, `webGui`, …) ukrywała realne wtyczki – zastąpiona przełącznikiem
+  „Pokaż strony systemowe Unraid”.
+- Wersja i autor wtyczki są czytane z XML-a `.plg` (rozwijane encje), a nie wyrażeniem regularnym po surowym tekście.
+- Poprawne adresy dla `Menu="Tasks"` (własna zakładka) i wielu wpisów w `Menu`.
+- Błędny `pluginURL` (`TWOJ_LOGIN/ulubione`) – wskazuje teraz `alaxae1/Ulubione-plugin-Unraid`.
+- Token CSRF osadzany w `UlubioneGlobal.page` przez `json_encode` (zamiast surowej interpolacji).
+- Zapis konfiguracji weryfikuje token CSRF (`hash_equals`), limituje rozmiar żądania i długość pól, usuwa duplikaty ulubionych.
+- Przełączenie widoku siatka/lista w oknie nie zapisuje już niezapisanych zmian z ekranu ustawień.
+- Wybór pozycji „własna” zapamiętuje aktualne położenie przycisku zamiast skakać do starych współrzędnych.
+- Przycisk „Nagraj” nie przerywa już nagrywania skrótu przez utratę fokusu.
+- Strzałki ←/→ nie przejmują kursora w polu wyszukiwania.
+- `MutationObserver` nagłówka jest ograniczony (debounce) – mniejsze zużycie CPU.
+- Odinstalowanie wtyczki **nie usuwa już** `favorites.json` z pendrive.
+
+Dodane:
+- Zakładka **„Zainstalowane wtyczki”** w oknie szybkiego dostępu – pełna lista bez wpisywania frazy.
+- Przełącznik „Pokaż strony systemowe Unraid” w ustawieniach.
+- Kod źródłowy w repozytorium (`usr/local/emhttp/plugins/ulubione/…`) + generator `tools/build_plg.py`.
+- Testy skanera (`tests/`) i workflow GitHub Actions (php -l, node --check, xmllint, test, zgodność `.plg`).
+- Licencja MIT, `.gitignore`.
+
+###2026.12.05.8
+- Zmieniono nazwę wtyczki na „Ulubione” (`ulubione.plg`).
+- Automatyczna migracja konfiguracji z poprzednich nazw (`ulubione.pluginy` oraz `plugin.favorites`).
+- Przygotowano do instalacji z GitHub (raw URL).
+</CHANGES>
+
+<FILE Run="/bin/bash">
+<INLINE>
+mkdir -p "&emhttp;/include"
+mkdir -p "&emhttp;/assets"
+mkdir -p "&config;"
+
+# Migracja konfiguracji z poprzednich wersji wtyczki
+if [ -f "/boot/config/plugins/ulubione.pluginy/favorites.json" ] &amp;&amp; [ ! -f "&config;/favorites.json" ]; then
+  cp "/boot/config/plugins/ulubione.pluginy/favorites.json" "&config;/favorites.json"
+elif [ -f "/boot/config/plugins/plugin.favorites/favorites.json" ] &amp;&amp; [ ! -f "&config;/favorites.json" ]; then
+  cp "/boot/config/plugins/plugin.favorites/favorites.json" "&config;/favorites.json"
+fi
+
+# Czyszczenie starych katalogów i wpisów .plg (nazwy historyczne)
+rm -rf "/usr/local/emhttp/plugins/ulubione.pluginy"
+rm -f "/boot/config/plugins/ulubione.pluginy.plg"
+rm -f "/var/log/plugins/ulubione.pluginy.plg"
+
+rm -rf "/usr/local/emhttp/plugins/plugin.favorites"
+rm -f "/boot/config/plugins/plugin.favorites.plg"
+rm -f "/var/log/plugins/plugin.favorites.plg"
+</INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/UlubioneGlobal.page" Mode="0644">
+<INLINE><![CDATA[Menu="Buttons"
+Link="nav-user"
+---
+<?php
+$upVersion = '2026.12.06';
+$upCsrf = json_encode((string)($var['csrf_token'] ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+?>
+<link rel="stylesheet" href="/plugins/ulubione/assets/style.css?v=<?= $upVersion ?>">
+<script>
+  window.UP_CSRF_TOKEN = <?= $upCsrf ?>;
+</script>
+<script src="/plugins/ulubione/assets/app.js?v=<?= $upVersion ?>" defer></script>
+]]></INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/Ulubione.page" Mode="0644">
+<INLINE><![CDATA[Menu="Utilities"
+Title="Ulubione"
+Icon="fa-star"
+---
+<div id="up-settings-root" class="up-settings-wrapper" data-csrf="<?= htmlspecialchars($var['csrf_token'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
+  <!-- Górny baner nagłówkowy -->
+  <div class="up-glass-card up-settings-header">
+    <div class="up-header-text">
+      <h2><i class="fa fa-star up-accent-icon"></i> Ulubione</h2>
+      <p class="up-muted">Zarządzaj szybkim dostępem do wtyczek, skrótem klawiszowym (<strong>⌘ Command</strong> / <strong>⌥ Option</strong>) oraz kotwiczeniem przycisku przed panelem serwera.</p>
+    </div>
+    <div class="up-settings-actions">
+      <button type="button" id="up-open-modal-btn" class="up-btn up-btn-secondary">
+        <i class="fa fa-bolt"></i>
+        <span>Otwórz katalog</span>
+        <kbd id="up-shortcut-badge">⌘ + K</kbd>
+      </button>
+      <button type="button" id="up-save-settings-btn" class="up-btn up-btn-primary">
+        <i class="fa fa-save"></i>
+        <span>Zapisz zmiany</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Siatka opcji -->
+  <div class="up-glass-card up-options-grid">
+    <!-- 1. Skrót klawiszowy -->
+    <div class="up-field-card">
+      <label class="up-field-label" for="up-shortcut-recorder">
+        <i class="fa fa-keyboard-o up-accent-icon"></i>
+        <span>Skrót klawiszowy</span>
+      </label>
+      <div class="up-control-row">
+        <input type="text" id="up-shortcut-recorder" class="up-input up-recorder-input" readonly value="⌘ + K" title="Kliknij i wciśnij wybraną kombinację klawiszy (np. ⌘+K, ⌘+P, ⌥+P)">
+        <button type="button" id="up-record-btn" class="up-mini-btn">
+          <i class="fa fa-circle"></i>
+          <span>Nagraj</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. Pozycja przycisku -->
+    <div class="up-field-card up-field-wide">
+      <label class="up-field-label" for="up-opt-position">
+        <i class="fa fa-map-marker up-accent-icon"></i>
+        <span>Pozycja przycisku</span>
+      </label>
+      <div class="up-control-row">
+        <select id="up-opt-position" class="up-select">
+          <option value="before-server-panel">Przed panelem serwera (obok „Media server • Tower”)</option>
+          <option value="custom">Własna pozycja na stronie (przeciągnij myszką)</option>
+          <option value="header-left">Górny pasek – lewa strona (obok logo UNRAID)</option>
+          <option value="main-nav">Pasek zakładek głównych (Dashboard / Main / Docker)</option>
+          <option value="float-bottom-right">Pływający przycisk – prawy dolny róg</option>
+          <option value="float-bottom-left">Pływający przycisk – lewy dolny róg</option>
+          <option value="hidden">Ukryty (otwieranie wyłącznie skrótem)</option>
+        </select>
+        <button type="button" id="up-reposition-mode-btn" class="up-mini-btn up-accent-outline" title="Włącz tryb przesuwania przycisku w dowolne miejsce">
+          <i class="fa fa-arrows"></i>
+          <span>Przesuń na ekranie</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. Widok katalogu -->
+    <div class="up-field-card">
+      <label class="up-field-label" for="up-opt-viewmode">
+        <i class="fa fa-th-large up-accent-icon"></i>
+        <span>Układ katalogu</span>
+      </label>
+      <div class="up-control-row">
+        <select id="up-opt-viewmode" class="up-select">
+          <option value="grid">Siatka kafelków (Grid)</option>
+          <option value="list">Kompaktowa lista (List)</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- 4. Otwieranie w nowej karcie -->
+    <div class="up-field-card">
+      <span class="up-field-label">
+        <i class="fa fa-external-link up-accent-icon"></i>
+        <span>Zachowanie kliknięcia</span>
+      </span>
+      <label class="up-switch-pill" for="up-opt-newtab">
+        <input type="checkbox" id="up-opt-newtab">
+        <span class="up-switch-track"><span class="up-switch-thumb"></span></span>
+        <span class="up-switch-text">Otwieraj w nowej karcie</span>
+      </label>
+    </div>
+
+    <!-- 5. Komponenty systemowe -->
+    <div class="up-field-card">
+      <span class="up-field-label">
+        <i class="fa fa-cogs up-accent-icon"></i>
+        <span>Komponenty systemowe</span>
+      </span>
+      <label class="up-switch-pill" for="up-opt-showsystem">
+        <input type="checkbox" id="up-opt-showsystem">
+        <span class="up-switch-track"><span class="up-switch-thumb"></span></span>
+        <span class="up-switch-text">Pokaż strony systemowe Unraid</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Baner trybu ustawiania pozycji -->
+  <div id="up-drag-banner" class="up-drag-banner" style="display: none;">
+    <div class="up-drag-banner-text">
+      <i class="fa fa-hand-grab-o"></i>
+      <span><strong>Tryb ustawiania pozycji aktywny:</strong> Złap przycisk <strong>★ Ulubione</strong> myszką, przeciągnij go w wybrane miejsce i zatwierdź. Przycisk pozostanie przyklejony do dokumentu i nie będzie uciekać przy przewijaniu.</span>
+    </div>
+    <button type="button" id="up-finish-drag-btn" class="up-btn up-btn-primary up-btn-sm">
+      <i class="fa fa-check"></i>
+      <span>Gotowe, zapisz pozycję</span>
+    </button>
+  </div>
+
+  <!-- Dwie kolumny zarządzania wtyczkami -->
+  <div class="up-manager-grid">
+    <div class="up-glass-card up-column">
+      <div class="up-col-header">
+        <h3><i class="fa fa-cubes up-accent-icon"></i> Zainstalowane wtyczki <span class="up-count-badge" id="up-available-count">0</span></h3>
+        <div class="up-search-wrap">
+          <i class="fa fa-search"></i>
+          <input type="text" id="up-available-search" class="up-input" placeholder="Szukaj wtyczki...">
+        </div>
+      </div>
+      <div id="up-available-list" class="up-scroll-area">
+        <div class="up-loading">Skanowanie katalogu wtyczek...</div>
+      </div>
+    </div>
+
+    <div class="up-glass-card up-column">
+      <div class="up-col-header">
+        <h3><i class="fa fa-star up-accent-icon"></i> Twoje Ulubione <span class="up-count-badge" id="up-fav-count">0</span></h3>
+        <span class="up-hint"><i class="fa fa-bars"></i> Przeciągnij, aby zmienić kolejność</span>
+      </div>
+      <div id="up-favorites-sortable" class="up-scroll-area">
+        <div class="up-empty-state">Brak wybranych wtyczek. Kliknij gwiazdkę przy wtyczce po lewej stronie.</div>
+      </div>
+    </div>
+  </div>
+</div>
+]]></INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/include/lib.php" Mode="0644">
+<INLINE><![CDATA[<?php
+/**
+ * Ulubione – funkcje pomocnicze (skanowanie wtyczek, konfiguracja).
+ * Plik zawiera wyłącznie definicje funkcji (brak efektów ubocznych),
+ * dzięki czemu można go testować poza Unraid.
+ */
+
+const UP_EMHTTP_PLUGINS = '/usr/local/emhttp/plugins';
+const UP_PLG_DIRS       = ['/var/log/plugins', '/boot/config/plugins'];
+const UP_TOP_TABS       = ['Main', 'Dashboard', 'Shares', 'Users', 'Settings', 'Plugins', 'Docker', 'VMs', 'Apps', 'Tools', 'Stats'];
+
+function upDefaultConfig(): array {
+    return [
+        'settings' => [
+            'buttonPosition' => 'before-server-panel',
+            'customCoords'   => ['xPercent' => 64.0, 'yPx' => 34],
+            'shortcutObj'    => [
+                'meta' => true, 'alt' => false, 'ctrl' => false, 'shift' => false,
+                'code' => 'KeyK', 'label' => '⌘ + K'
+            ],
+            'openInNewTab'   => false,
+            'viewMode'       => 'grid',
+            'showSystem'     => false
+        ],
+        'favorites' => []
+    ];
+}
+
+function upLoadConfig(string $file, array $legacyFiles = []): array {
+    if (!is_file($file)) {
+        foreach ($legacyFiles as $legacy) {
+            if (is_file($legacy)) {
+                $file = $legacy;
+                break;
+            }
+        }
+    }
+    if (!is_file($file)) {
+        return upDefaultConfig();
+    }
+    $data = json_decode((string)@file_get_contents($file), true);
+    if (!is_array($data)) {
+        return upDefaultConfig();
+    }
+    $cfg = upDefaultConfig();
+    if (isset($data['settings']) && is_array($data['settings'])) {
+        $cfg['settings'] = array_replace_recursive($cfg['settings'], $data['settings']);
+    }
+    if (isset($data['favorites']) && is_array($data['favorites'])) {
+        $cfg['favorites'] = array_values(array_filter($data['favorites'], 'is_array'));
+    }
+    if (($cfg['settings']['buttonPosition'] ?? '') === 'header-right') {
+        $cfg['settings']['buttonPosition'] = 'before-server-panel';
+    }
+    return $cfg;
+}
+
+function upSaveConfig(string $file, array $data): bool {
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) {
+        return false;
+    }
+    $tmp = $file . '.tmp';
+    if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+        return false;
+    }
+    if (@rename($tmp, $file)) {
+        return true;
+    }
+    // Fallback (np. system plików pendrive nie wspiera rename na istniejący plik)
+    $ok = @file_put_contents($file, $json, LOCK_EX) !== false;
+    @unlink($tmp);
+    return $ok;
+}
+
+/** Waliduje i czyści listę ulubionych z żądania. */
+function upSanitizeFavorites(array $favorites): array {
+    $out = [];
+    $seen = [];
+    foreach ($favorites as $fav) {
+        if (!is_array($fav) || empty($fav['id']) || !is_scalar($fav['id'])) {
+            continue;
+        }
+        $id = mb_substr(trim((string)$fav['id']), 0, 200);
+        if ($id === '' || isset($seen[$id])) {
+            continue;
+        }
+        $seen[$id] = true;
+        $cat = mb_substr(trim((string)($fav['category'] ?? '')), 0, 60);
+        $out[] = [
+            'id'       => $id,
+            'alias'    => mb_substr(trim((string)($fav['alias'] ?? '')), 0, 80),
+            'category' => $cat !== '' ? $cat : 'Ogólne'
+        ];
+        if (count($out) >= 500) {
+            break;
+        }
+    }
+    return $out;
+}
+
+/** Parsuje nagłówek pliku .page (część przed „---”). */
+function upParsePageHeader(string $pagePath): array {
+    $content = @file_get_contents($pagePath);
+    if ($content === false) {
+        return [];
+    }
+    $content = str_replace("\r\n", "\n", $content);
+    $parts = preg_split('/^---\s*$/m', $content, 2);
+    $meta = [];
+    foreach (explode("\n", $parts[0] ?? '') as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === ';' || $line[0] === '#' || strpos($line, '=') === false) {
+            continue;
+        }
+        [$k, $v] = explode('=', $line, 2);
+        $meta[trim($k)] = trim($v, " \t\n\r\0\x0B\"'");
+    }
+    return $meta;
+}
+
+/** Odczytuje atrybuty znacznika <PLUGIN> z pliku .plg. */
+function upParsePlg(string $plgPath): array {
+    $attrs = [];
+    $raw = @file_get_contents($plgPath, false, null, 0, 2 * 1024 * 1024);
+    if ($raw === false || $raw === '') {
+        return $attrs;
+    }
+    $prev = libxml_use_internal_errors(true);
+    // LIBXML_NOENT rozwija encje zdefiniowane w DOCTYPE (np. &version;), LIBXML_NONET blokuje sieć.
+    $xml = @simplexml_load_string($raw, 'SimpleXMLElement', LIBXML_NOENT | LIBXML_NONET | LIBXML_NOCDATA);
+    libxml_clear_errors();
+    libxml_use_internal_errors($prev);
+    if ($xml !== false && $xml !== null) {
+        foreach ($xml->attributes() as $k => $v) {
+            $attrs[strtolower((string)$k)] = trim((string)$v);
+        }
+        return $attrs;
+    }
+    // Fallback: regex po znaczniku <PLUGIN ...> (np. uszkodzony XML w innej części pliku)
+    $entities = [];
+    if (preg_match_all('/<!ENTITY\s+(\S+)\s+"([^"]*)"\s*>/', $raw, $em, PREG_SET_ORDER)) {
+        foreach ($em as $e) {
+            $entities['&' . $e[1] . ';'] = $e[2];
+        }
+    }
+    if (preg_match('/<PLUGIN\b([^>]*)>/is', $raw, $m)
+        && preg_match_all('/([\w-]+)\s*=\s*"([^"]*)"/', $m[1], $am, PREG_SET_ORDER)) {
+        foreach ($am as $a) {
+            $val = $a[2];
+            for ($i = 0; $i < 3; $i++) { // encje mogą być zagnieżdżone
+                $val = strtr($val, $entities);
+            }
+            $attrs[strtolower($a[1])] = trim(html_entity_decode($val, ENT_QUOTES | ENT_XML1, 'UTF-8'));
+        }
+    }
+    return $attrs;
+}
+
+/** Ikona z atrybutu icon pliku .plg lub nagłówka .page. */
+function upResolveIcon(string $icon, string $pluginName, string $pluginDir): ?array {
+    $icon = trim($icon);
+    if ($icon === '' || strpos($icon, '..') !== false) {
+        return null;
+    }
+    if (preg_match('/^icon-[\w-]+$/', $icon)) {
+        return ['type' => 'class', 'value' => $icon];
+    }
+    if (preg_match('/^fa-[\w-]+$/', $icon)) {
+        return ['type' => 'class', 'value' => $icon];
+    }
+    if (preg_match('/^[a-z0-9_-]+$/i', $icon)) { // np. icon="star" w .plg
+        return ['type' => 'class', 'value' => 'fa-' . strtolower($icon)];
+    }
+    if (preg_match('/\.(png|svg|jpe?g|gif|webp)$/i', $icon)) {
+        $rel = ltrim($icon, '/');
+        if (is_file("$pluginDir/$rel")) {
+            return ['type' => 'img', 'value' => "/plugins/$pluginName/$rel"];
+        }
+        if (is_file("/usr/local/emhttp/$rel")) {
+            return ['type' => 'img', 'value' => "/$rel"];
+        }
+    }
+    return null;
+}
+
+function upFindPluginImage(string $pluginName, string $pluginDir): ?array {
+    foreach (["$pluginName.png", "$pluginName.svg", 'icon.png', 'icon.svg', "images/$pluginName.png", "images/$pluginName.svg"] as $rel) {
+        if (is_file("$pluginDir/$rel")) {
+            return ['type' => 'img', 'value' => "/plugins/$pluginName/$rel"];
+        }
+    }
+    $glob = glob("$pluginDir/*.{png,svg}", GLOB_BRACE) ?: [];
+    if ($glob) {
+        return ['type' => 'img', 'value' => "/plugins/$pluginName/" . basename($glob[0])];
+    }
+    return null;
+}
+
+function upResolvePageUrl(string $pageName, array $meta): string {
+    $menu = trim($meta['Menu'] ?? '');
+    if ($menu === '') {
+        return "/$pageName";
+    }
+    // Menu może zawierać kilka wpisów rozdzielonych spacją – bierzemy pierwszy
+    $parent = explode(':', preg_split('/\s+/', $menu)[0])[0];
+    if ($parent === 'Tasks') {          // własna zakładka najwyższego poziomu
+        return "/$pageName";
+    }
+    if (in_array($parent, UP_TOP_TABS, true)) {
+        return "/$parent/$pageName";
+    }
+    return "/Settings/$pageName";       // m.in. Menu="Utilities" i podstrony
+}
+
+/** Zbiera widoczne strony (.page) z katalogu wtyczki. */
+function upCollectPages(string $dir): array {
+    $pages = [];
+    $files = glob("$dir/*.page") ?: [];
+    sort($files, SORT_NATURAL | SORT_FLAG_CASE);
+    $names = array_map(fn($f) => basename($f, '.page'), $files);
+    foreach ($files as $file) {
+        $pageName = basename($file, '.page');
+        if (!preg_match('/^[\w.\- ]+$/u', $pageName)) {
+            continue;
+        }
+        $meta  = upParsePageHeader($file);
+        $menu  = trim($meta['Menu'] ?? '');
+        $title = trim(strip_tags($meta['Title'] ?? ''));
+        if ($title === '' || preg_match('/^Buttons\b/i', $menu)) {
+            continue;
+        }
+        // Podstrona (Menu="Rodzic:1") w tym samym katalogu – wejście jest przez stronę nadrzędną
+        $parent = explode(':', preg_split('/\s+/', $menu)[0] ?? '')[0];
+        if ($parent !== '' && $parent !== $pageName && in_array($parent, $names, true)) {
+            continue;
+        }
+        $pages[] = ['name' => $pageName, 'meta' => $meta, 'title' => $title];
+    }
+    return $pages;
+}
+
+/**
+ * Zwraca listę WSZYSTKICH zainstalowanych wtyczek:
+ *  - każdy plik .plg z /var/log/plugins i /boot/config/plugins,
+ *  - dodatkowo katalogi w emhttp/plugins bez pliku .plg (komponenty systemowe, oznaczone system=true).
+ * Wtyczka z wieloma stronami daje wiele wpisów; wtyczka bez strony WWW – jeden wpis.
+ */
+function upScanInstalledPlugins(string $emhttp = UP_EMHTTP_PLUGINS, array $plgDirs = UP_PLG_DIRS): array {
+    $plgFiles = []; // name => ścieżka
+    foreach ($plgDirs as $d) {
+        foreach (glob(rtrim($d, '/') . '/*.plg') ?: [] as $f) {
+            $n = basename($f, '.plg');
+            if (!isset($plgFiles[$n]) && is_file($f)) {
+                $plgFiles[$n] = $f;
+            }
+        }
+    }
+
+    $plugins = [];
+    $makeEntries = function (string $folder, array $info, bool $system) use ($emhttp, &$plugins): void {
+        $dir   = "$emhttp/$folder";
+        $pages = is_dir($dir) ? upCollectPages($dir) : [];
+        $version = $info['version'] ?? '';
+        $author  = $info['author'] ?? '';
+        $plgIcon = isset($info['icon']) ? upResolveIcon($info['icon'], $folder, $dir) : null;
+        $support = $info['support'] ?? '';
+        if (!preg_match('#^https?://#i', $support)) {
+            $support = '';
+        }
+
+        foreach ($pages as $p) {
+            $icon = upResolveIcon($p['meta']['Icon'] ?? '', $folder, $dir)
+                ?? upFindPluginImage($folder, $dir)
+                ?? $plgIcon
+                ?? ['type' => 'class', 'value' => 'fa-puzzle-piece'];
+            $menu = preg_split('/\s+/', trim($p['meta']['Menu'] ?? ''))[0] ?? '';
+            $plugins[] = [
+                'id'      => "$folder/{$p['name']}",
+                'plugin'  => $folder,
+                'page'    => $p['name'],
+                'title'   => $p['title'],
+                'menu'    => explode(':', $menu)[0] ?: 'Plugins',
+                'url'     => upResolvePageUrl($p['name'], $p['meta']),
+                'icon'    => $icon,
+                'version' => $version,
+                'author'  => $author,
+                'support' => $support,
+                'hasPage' => true,
+                'system'  => $system
+            ];
+        }
+
+        if (!$pages && !$system) { // wtyczka bez strony WWW (np. sama biblioteka/skrypty)
+            $launch = trim($info['launch'] ?? '', " /");
+            $url = ($launch !== '' && preg_match('#^[\w./\-]+$#', $launch) && strpos($launch, '..') === false)
+                ? "/$launch" : '/Plugins';
+            $plugins[] = [
+                'id'      => "$folder/-",
+                'plugin'  => $folder,
+                'page'    => '',
+                'title'   => $folder,
+                'menu'    => 'Plugins',
+                'url'     => $url,
+                'icon'    => $plgIcon ?? upFindPluginImage($folder, $dir) ?? ['type' => 'class', 'value' => 'fa-puzzle-piece'],
+                'version' => $version,
+                'author'  => $author,
+                'support' => $support,
+                'hasPage' => false,
+                'system'  => false
+            ];
+        }
+    };
+
+    foreach ($plgFiles as $name => $file) {
+        $info = upParsePlg($file);
+        $folder = $info['name'] ?? $name;
+        if ($folder === '' || !preg_match('/^[\w.\-]+$/', $folder)) {
+            $folder = $name;
+        }
+        // Katalog bywa nazwany inaczej niż atrybut name – preferuj istniejący
+        if (!is_dir("$emhttp/$folder") && is_dir("$emhttp/$name")) {
+            $folder = $name;
+        }
+        $makeEntries($folder, $info, false);
+    }
+
+    // Katalogi bez pliku .plg – komponenty systemowe (dynamix, webGui, …)
+    $claimed = array_unique(array_column($plugins, 'plugin'));
+    foreach (glob("$emhttp/*", GLOB_ONLYDIR) ?: [] as $dir) {
+        $folder = basename($dir);
+        if (isset($plgFiles[$folder]) || in_array($folder, $claimed, true)) {
+            continue;
+        }
+        $makeEntries($folder, [], true);
+    }
+
+    usort($plugins, fn($a, $b) => strcasecmp($a['title'], $b['title']) ?: strcmp($a['id'], $b['id']));
+    return $plugins;
+}
+]]></INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/include/api.php" Mode="0644">
+<INLINE><![CDATA[<?php
+/**
+ * Ulubione – API JSON (init / save).
+ * Dostęp chroni uwierzytelnianie WebGUI Unraid; zapis dodatkowo wymaga tokenu CSRF.
+ */
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+
+require_once __DIR__ . '/lib.php';
+
+function upRespond(array $payload, int $code = 200): void {
+    http_response_code($code);
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+$varIni = @parse_ini_file('/var/local/emhttp/var.ini');
+$systemCsrf = (string)($varIni['csrf_token'] ?? '');
+
+$configDir   = '/boot/config/plugins/ulubione';
+$configFile  = "$configDir/favorites.json";
+$legacyFiles = [
+    '/boot/config/plugins/ulubione.pluginy/favorites.json',
+    '/boot/config/plugins/plugin.favorites/favorites.json'
+];
+
+if (!is_dir($configDir)) {
+    @mkdir($configDir, 0755, true);
+}
+
+$action = $_REQUEST['action'] ?? 'init';
+
+if ($action === 'init') {
+    $config = upLoadConfig($configFile, $legacyFiles);
+    $plugins = upScanInstalledPlugins();
+    upRespond([
+        'ok'         => true,
+        'csrf_token' => $systemCsrf,
+        'plugins'    => $plugins,
+        'config'     => $config,
+        'stats'      => [
+            'total'   => count($plugins),
+            'system'  => count(array_filter($plugins, fn($p) => $p['system'])),
+            'noPage'  => count(array_filter($plugins, fn($p) => !$p['hasPage']))
+        ]
+    ]);
+}
+
+if ($action === 'save' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $sent = (string)($_POST['csrf_token'] ?? '');
+    if ($systemCsrf !== '' && !hash_equals($systemCsrf, $sent)) {
+        upRespond(['ok' => false, 'error' => 'Nieprawidłowy token CSRF – odśwież stronę.'], 403);
+    }
+
+    $rawInput = $_POST['payload'] ?? file_get_contents('php://input');
+    if (strlen((string)$rawInput) > 1024 * 1024) {
+        upRespond(['ok' => false, 'error' => 'Zbyt duże żądanie.'], 413);
+    }
+    $payload = json_decode((string)$rawInput, true);
+    if (!is_array($payload)) {
+        upRespond(['ok' => false, 'error' => 'Nieprawidłowy format danych JSON.'], 400);
+    }
+
+    $current = upLoadConfig($configFile, $legacyFiles);
+
+    if (isset($payload['favorites']) && is_array($payload['favorites'])) {
+        $current['favorites'] = upSanitizeFavorites($payload['favorites']);
+    }
+
+    if (isset($payload['settings']) && is_array($payload['settings'])) {
+        $s = $payload['settings'];
+        $allowedPositions = ['before-server-panel', 'custom', 'header-left', 'main-nav', 'float-bottom-right', 'float-bottom-left', 'hidden'];
+        if (!empty($s['buttonPosition']) && in_array($s['buttonPosition'], $allowedPositions, true)) {
+            $current['settings']['buttonPosition'] = $s['buttonPosition'];
+        }
+        if (isset($s['customCoords']) && is_array($s['customCoords'])) {
+            $xPct = max(0.5, min(96.0, (float)($s['customCoords']['xPercent'] ?? 64.0)));
+            $yPx  = max(4, min(10000, (int)($s['customCoords']['yPx'] ?? 34)));
+            $current['settings']['customCoords'] = ['xPercent' => round($xPct, 2), 'yPx' => $yPx];
+        }
+        if (isset($s['shortcutObj']) && is_array($s['shortcutObj'])) {
+            $sc = $s['shortcutObj'];
+            $current['settings']['shortcutObj'] = [
+                'meta'  => !empty($sc['meta']),
+                'alt'   => !empty($sc['alt']),
+                'ctrl'  => !empty($sc['ctrl']),
+                'shift' => !empty($sc['shift']),
+                'code'  => preg_replace('/[^a-zA-Z0-9]/', '', (string)($sc['code'] ?? 'KeyK')) ?: 'KeyK',
+                'label' => mb_substr(trim((string)($sc['label'] ?? '⌘ + K')), 0, 32) ?: '⌘ + K'
+            ];
+        }
+        if (isset($s['openInNewTab'])) {
+            $current['settings']['openInNewTab'] = (bool)$s['openInNewTab'];
+        }
+        if (isset($s['showSystem'])) {
+            $current['settings']['showSystem'] = (bool)$s['showSystem'];
+        }
+        if (isset($s['viewMode']) && in_array($s['viewMode'], ['grid', 'list'], true)) {
+            $current['settings']['viewMode'] = $s['viewMode'];
+        }
+    }
+
+    if (upSaveConfig($configFile, $current)) {
+        upRespond(['ok' => true, 'config' => $current]);
+    }
+    upRespond(['ok' => false, 'error' => 'Błąd zapisu pliku favorites.json na pendrive.'], 500);
+}
+
+upRespond(['ok' => false, 'error' => 'Nieznana akcja.'], 400);
+]]></INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/assets/style.css" Mode="0644">
+<INLINE><![CDATA[/* ==========================================================================
+   Ulubione - Refined Dark Frosted Glass UI & Document-Anchored Button
+   ========================================================================== */
+
+:root {
+  --up-accent: #ff8c2f;
+  --up-accent-hover: #ff9d4d;
+  --up-accent-glow: rgba(255, 140, 47, 0.32);
+  --up-accent-soft: rgba(255, 140, 47, 0.14);
+  --up-glass-bg: rgba(20, 23, 30, 0.72);
+  --up-glass-elevated: rgba(28, 32, 42, 0.78);
+  --up-glass-input: rgba(12, 14, 19, 0.55);
+  --up-glass-border: rgba(255, 255, 255, 0.11);
+  --up-glass-border-strong: rgba(255, 255, 255, 0.18);
+  --up-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --up-text-main: #f3f4f6;
+  --up-text-muted: #9ca3af;
+  --up-shadow-lg: 0 22px 55px rgba(0, 0, 0, 0.6);
+  --up-shadow-sm: 0 6px 20px rgba(0, 0, 0, 0.32);
+  --up-ctrl-h: 36px;
+}
+
+#up-settings-root,
+#up-settings-root *,
+#up-modal-backdrop,
+#up-modal-backdrop *,
+#up-nav-trigger {
+  box-sizing: border-box;
+}
+
+/* ==========================================================================
+   1. PRZYCISK WYZALAJĄCY W INTERFEJSIE UNRAID (#up-nav-trigger)
+   ========================================================================== */
+#up-nav-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: rgba(22, 25, 33, 0.78);
+  backdrop-filter: blur(14px) saturate(155%);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #f3f4f6;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, opacity 0.15s ease;
+  vertical-align: middle;
+  flex-shrink: 0;
+  z-index: 9990;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#up-nav-trigger:hover {
+  background: rgba(34, 38, 50, 0.92);
+  border-color: var(--up-accent);
+  box-shadow: 0 0 18px var(--up-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+#up-nav-trigger .fa-star {
+  color: var(--up-accent);
+  font-size: 12.5px;
+  line-height: 1;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 5px rgba(255, 140, 47, 0.45));
+}
+
+#up-nav-trigger span {
+  display: inline-block;
+  line-height: 1;
+}
+
+#up-nav-trigger kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: #d1d5db;
+  flex-shrink: 0;
+}
+
+/* Przyklejony do dokumentu przed panelem serwera */
+#up-nav-trigger.pos-before-server-panel {
+  position: absolute;
+  z-index: 9990;
+}
+
+/* Przyklejony we własnym miejscu na stronie */
+#up-nav-trigger.pos-custom {
+  position: absolute;
+  height: 32px;
+  padding: 0 13px;
+  background: rgba(20, 23, 30, 0.85);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  z-index: 9990;
+}
+
+#up-nav-trigger.pos-header-left {
+  margin-left: 12px;
+}
+
+#up-nav-trigger.pos-main-nav {
+  height: 28px;
+  margin: auto 8px;
+  border-radius: 8px;
+}
+
+#up-nav-trigger.pos-float-bottom-right {
+  position: fixed;
+  bottom: 34px;
+  right: 22px;
+  height: 36px;
+  padding: 0 15px;
+  background: rgba(20, 23, 30, 0.86);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+#up-nav-trigger.pos-float-bottom-left {
+  position: fixed;
+  bottom: 34px;
+  left: 22px;
+  height: 36px;
+  padding: 0 15px;
+  background: rgba(20, 23, 30, 0.86);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+#up-nav-trigger.up-reposition-active {
+  position: absolute !important;
+  cursor: move !important;
+  border: 2px dashed var(--up-accent) !important;
+  background: rgba(255, 140, 47, 0.26) !important;
+  color: #fff !important;
+  box-shadow: 0 0 0 6px rgba(255, 140, 47, 0.2), 0 12px 30px rgba(0, 0, 0, 0.7) !important;
+  animation: upPulseBorder 1.4s infinite;
+  z-index: 99995 !important;
+}
+
+@keyframes upPulseBorder {
+  0%, 100% { box-shadow: 0 0 0 4px rgba(255, 140, 47, 0.24), 0 12px 30px rgba(0, 0, 0, 0.7); }
+  50%      { box-shadow: 0 0 0 9px rgba(255, 140, 47, 0.08), 0 12px 30px rgba(0, 0, 0, 0.7); }
+}
+
+#up-nav-trigger.pos-hidden:not(.up-reposition-active) {
+  display: none !important;
+}
+
+/* ==========================================================================
+   2. STRONA USTAWIEŃ – DARK FROSTED GLASS & RÓWNE PRZYCISKI
+   ========================================================================== */
+.up-settings-wrapper {
+  max-width: 1380px;
+  margin: 12px auto 36px;
+  padding: 0 8px;
+  color: var(--up-text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.up-glass-card {
+  background: var(--up-glass-bg);
+  backdrop-filter: blur(20px) saturate(155%);
+  -webkit-backdrop-filter: blur(20px) saturate(155%);
+  border: 1px solid var(--up-glass-border);
+  border-radius: 16px;
+  box-shadow: var(--up-shadow-sm), var(--up-glass-highlight);
+  padding: 18px 22px;
+}
+
+.up-settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.up-header-text {
+  min-width: 260px;
+  flex: 1;
+}
+
+.up-settings-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 5px;
+  font-size: 19px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+}
+
+.up-accent-icon {
+  color: var(--up-accent);
+  flex-shrink: 0;
+}
+
+.up-muted {
+  color: var(--up-text-muted);
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.up-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.up-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  flex-shrink: 0;
+}
+
+.up-btn i {
+  font-size: 13.5px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.up-btn span {
+  display: inline-block;
+  line-height: 1;
+}
+
+.up-btn kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e5e7eb;
+}
+
+.up-btn-sm {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+}
+
+.up-btn-primary {
+  background: linear-gradient(135deg, #ff963c 0%, #ff7b1c 100%);
+  color: #111318;
+  font-weight: 700;
+  box-shadow: 0 4px 16px var(--up-accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.up-btn-primary:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(255, 140, 47, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.up-btn-secondary {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--up-glass-border-strong);
+  color: var(--up-text-main);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.up-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: var(--up-accent);
+  color: #ffffff;
+}
+
+.up-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.up-field-wide {
+  grid-column: span 2;
+}
+
+@media (max-width: 680px) {
+  .up-options-grid {
+    grid-template-columns: 1fr;
+  }
+  .up-field-wide {
+    grid-column: auto;
+  }
+  #up-modal-backdrop {
+    padding-top: 3vh;
+  }
+  #up-modal {
+    max-height: 90vh;
+  }
+  .up-items-container.view-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.up-field-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+}
+
+.up-field-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--up-text-muted);
+  white-space: nowrap;
+}
+
+.up-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.up-select,
+.up-input {
+  height: var(--up-ctrl-h);
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--up-glass-input);
+  border: 1px solid var(--up-glass-border-strong);
+  color: var(--up-text-main);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  min-width: 0;
+}
+
+.up-select {
+  flex: 1;
+  width: 100%;
+  cursor: pointer;
+  padding-right: 28px;
+  text-overflow: ellipsis;
+}
+
+.up-select:hover,
+.up-input:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.up-select:focus,
+.up-input:focus {
+  border-color: var(--up-accent);
+  box-shadow: 0 0 0 3px rgba(255, 140, 47, 0.18);
+}
+
+.up-recorder-input {
+  flex: 1;
+  min-width: 96px;
+  text-align: center;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-monospace, monospace;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  letter-spacing: 0.03em;
+}
+
+.up-recorder-input.is-recording {
+  border-color: var(--up-accent) !important;
+  background: rgba(255, 140, 47, 0.18) !important;
+  box-shadow: 0 0 0 3px rgba(255, 140, 47, 0.22);
+  color: #ffffff;
+}
+
+.up-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--up-ctrl-h);
+  padding: 0 12px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--up-glass-border-strong);
+  color: var(--up-text-main);
+  cursor: pointer;
+  transition: all 0.16s ease;
+  flex-shrink: 0;
+}
+
+.up-mini-btn i {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.up-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--up-accent);
+  color: #ffffff;
+}
+
+.up-mini-btn.up-accent-outline {
+  background: var(--up-accent-soft);
+  border-color: rgba(255, 140, 47, 0.45);
+  color: #ffb06b;
+}
+
+.up-mini-btn.up-accent-outline:hover {
+  background: rgba(255, 140, 47, 0.24);
+  border-color: var(--up-accent);
+  color: #ffffff;
+}
+
+.up-mini-btn.up-accent-outline.active {
+  background: var(--up-accent);
+  border-color: var(--up-accent);
+  color: #111318;
+  font-weight: 700;
+}
+
+.up-switch-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--up-ctrl-h);
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--up-glass-input);
+  border: 1px solid var(--up-glass-border-strong);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.16s ease;
+  min-width: 0;
+}
+
+.up-switch-pill:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.up-switch-pill input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.up-switch-track {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background 0.2s ease;
+  flex-shrink: 0;
+}
+
+.up-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #e5e7eb;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease;
+}
+
+.up-switch-pill input:checked + .up-switch-track {
+  background: var(--up-accent);
+}
+
+.up-switch-pill input:checked + .up-switch-track .up-switch-thumb {
+  transform: translateX(15px);
+  background: #111318;
+}
+
+.up-switch-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--up-text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.up-drag-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 13px 18px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  background: rgba(255, 140, 47, 0.14);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 140, 47, 0.55);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  color: #f3f4f6;
+}
+
+.up-drag-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.up-drag-banner-text i {
+  color: var(--up-accent);
+  font-size: 16px;
+}
+
+/* ==========================================================================
+   3. DWIE KOLUMNY ZARZĄDZANIA WTYCZKAMI
+   ========================================================================== */
+.up-manager-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 18px;
+}
+
+@media (max-width: 980px) {
+  .up-manager-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.up-col-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.up-col-header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.up-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--up-accent-soft);
+  border: 1px solid rgba(255, 140, 47, 0.35);
+  color: var(--up-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.up-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 220px;
+  max-width: 100%;
+}
+
+.up-search-wrap i {
+  position: absolute;
+  left: 11px;
+  color: var(--up-text-muted);
+  font-size: 12.5px;
+  pointer-events: none;
+}
+
+.up-search-wrap .up-input {
+  width: 100%;
+  height: 34px;
+  padding-left: 31px;
+  font-size: 12.5px;
+}
+
+.up-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--up-text-muted);
+}
+
+.up-scroll-area {
+  max-height: 540px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.up-avail-row,
+.up-fav-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: all 0.16s ease;
+}
+
+.up-avail-row:hover,
+.up-fav-row:hover {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 140, 47, 0.4);
+}
+
+.up-star-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 16px;
+  cursor: pointer;
+  color: var(--up-text-muted);
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.up-star-toggle:hover {
+  border-color: var(--up-accent);
+  color: var(--up-accent);
+  background: var(--up-accent-soft);
+}
+
+.up-star-toggle.is-fav {
+  color: var(--up-accent);
+  background: var(--up-accent-soft);
+  border-color: rgba(255, 140, 47, 0.45);
+}
+
+.up-fav-row {
+  cursor: grab;
+}
+
+.up-fav-row.up-dragging {
+  opacity: 0.45;
+  border: 1px dashed var(--up-accent);
+}
+
+.up-fav-row.up-drag-over {
+  border-top: 2px solid var(--up-accent);
+}
+
+.up-drag-handle {
+  color: var(--up-text-muted);
+  cursor: grab;
+  padding: 4px;
+  flex-shrink: 0;
+}
+
+.up-fav-fields {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.up-fav-fields .up-input {
+  flex: 1;
+  min-width: 120px;
+  height: 34px;
+}
+
+.up-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #f87171;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.up-remove-btn:hover {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: #f87171;
+  color: #ffffff;
+}
+
+.up-empty-state,
+.up-loading {
+  text-align: center;
+  padding: 36px 16px;
+  color: var(--up-text-muted);
+  font-size: 13px;
+}
+
+/* ==========================================================================
+   4. MODAL SZYBKIEGO DOSTĘPU (DARK FROSTED GLASS)
+   ========================================================================== */
+#up-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99998;
+  background: rgba(6, 8, 12, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8vh;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+#up-modal-backdrop.up-open {
+  display: flex;
+  opacity: 1;
+}
+
+#up-modal {
+  width: 92%;
+  max-width: 740px;
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(20, 23, 30, 0.84);
+  backdrop-filter: blur(26px) saturate(170%);
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  box-shadow: var(--up-shadow-lg), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--up-text-main);
+  overflow: hidden;
+  transform: translateY(-10px) scale(0.98);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#up-modal-backdrop.up-open #up-modal {
+  transform: translateY(0) scale(1);
+}
+
+.up-modal-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.up-modal-search-bar i.fa-search {
+  color: var(--up-accent);
+  font-size: 16px;
+}
+
+#up-modal-search {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #ffffff;
+  font-size: 15.5px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+#up-modal-search::placeholder {
+  color: var(--up-text-muted);
+}
+
+.up-modal-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.up-icon-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--up-text-muted);
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-decoration: none;
+}
+
+.up-icon-btn:hover,
+.up-icon-btn.active {
+  color: #ffffff;
+  border-color: var(--up-accent);
+  background: rgba(255, 140, 47, 0.2);
+}
+
+.up-category-tabs {
+  display: flex;
+  gap: 7px;
+  padding: 10px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.up-category-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.up-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--up-text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.up-cat-pill:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.up-cat-pill.active {
+  background: rgba(255, 140, 47, 0.22);
+  border-color: var(--up-accent);
+  color: #ffffff;
+}
+
+.up-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.up-section-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--up-text-muted);
+  margin: 2px 0 10px;
+  font-weight: 700;
+}
+
+.up-items-container.view-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.up-items-container.view-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.up-plugin-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  text-decoration: none;
+  color: var(--up-text-main);
+  transition: all 0.16s ease;
+}
+
+.up-plugin-tile:hover,
+.up-plugin-tile.up-selected {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--up-accent);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255, 140, 47, 0.25);
+  transform: translateY(-1px);
+  text-decoration: none;
+  color: #ffffff;
+}
+
+.up-plugin-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.up-plugin-icon img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.up-plugin-icon i {
+  font-size: 16px;
+  color: var(--up-accent);
+}
+
+.up-plugin-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.up-plugin-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.up-plugin-meta {
+  font-size: 11px;
+  color: var(--up-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.up-modal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 11px 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 11.5px;
+  color: var(--up-text-muted);
+}
+
+.up-modal-footer kbd {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: monospace;
+  color: var(--up-text-main);
+}
+
+#up-toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 99999;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: rgba(20, 23, 30, 0.92);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--up-accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: all 0.22s ease;
+}
+
+#up-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.up-tile-star {
+  color: var(--up-accent);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #up-modal-backdrop,
+  #up-modal,
+  .up-btn,
+  .up-plugin-tile,
+  #up-toast {
+    transition: none !important;
+  }
+  #up-nav-trigger.up-reposition-active {
+    animation: none;
+  }
+}
+
+/* Brak obsługi backdrop-filter – zwiększ nieprzezroczystość, by tekst był czytelny */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .up-glass-card,
+  #up-modal,
+  #up-nav-trigger,
+  #up-toast {
+    background: rgba(20, 23, 30, 0.96);
+  }
+}
+]]></INLINE>
+</FILE>
+
+<FILE Name="&emhttp;/assets/app.js" Mode="0644">
+<INLINE><![CDATA[(function () {
+  'use strict';
+
+  const API_URL = '/plugins/ulubione/include/api.php';
+  const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
+  const state = {
+    plugins: [],
+    csrfToken: '',
+    config: {
+      settings: {
+        buttonPosition: 'before-server-panel',
+        customCoords: { xPercent: 64.0, yPx: 34 },
+        shortcutObj: {
+          meta: true,
+          alt: false,
+          ctrl: false,
+          shift: false,
+          code: 'KeyK',
+          label: '⌘ + K'
+        },
+        openInNewTab: false,
+        viewMode: 'grid',
+        showSystem: false
+      },
+      favorites: []
+    },
+    stats: { total: 0, system: 0, noPage: 0 },
+    activeCategory: 'ALL',
+    searchQuery: '',
+    selectedIndex: 0,
+    isModalOpen: false,
+    isRecordingShortcut: false,
+    isRepositioning: false,
+    justDragged: false,
+    dragSrcIndex: null,
+    anchorObserver: null
+  };
+
+  function getCsrfToken() {
+    if (state.csrfToken) return state.csrfToken;
+    if (window.UP_CSRF_TOKEN) return window.UP_CSRF_TOKEN;
+    if (typeof window.csrf_token !== 'undefined' && window.csrf_token) return window.csrf_token;
+
+    const rootEl = document.getElementById('up-settings-root');
+    if (rootEl && rootEl.dataset.csrf) return rootEl.dataset.csrf;
+
+    const inputEl = document.querySelector('input[name="csrf_token"]');
+    if (inputEl && inputEl.value) return inputEl.value;
+
+    return '';
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  const INSTALLED_TAB = '__INSTALLED__';
+
+  function safeUrl(url) {
+    const u = String(url || '');
+    return u.startsWith('/') && !u.startsWith('//') ? u : '/Plugins';
+  }
+
+  // Lista wtyczek widocznych wg ustawienia „Pokaż strony systemowe”
+  function visiblePlugins() {
+    return state.config.settings.showSystem ? state.plugins : state.plugins.filter(p => !p.system);
+  }
+
+  function showToast(msg) {
+    let toast = document.getElementById('up-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'up-toast';
+      document.body.appendChild(toast);
+    }
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.remove('show'), 2800);
+  }
+
+  function renderIconHtml(iconObj) {
+    if (!iconObj) return '<i class="fa fa-puzzle-piece"></i>';
+    if (iconObj.type === 'img') {
+      return `<img src="${escapeHtml(iconObj.value)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-block';"><i class="fa fa-puzzle-piece" style="display:none"></i>`;
+    }
+    const v = String(iconObj.value || 'fa-puzzle-piece');
+    const cls = (v.startsWith('fa ') || v.startsWith('icon-')) ? v : `fa ${v}`;
+    return `<i class="${escapeHtml(cls)}"></i>`;
+  }
+
+  function codeToKeyLabel(code, fallbackKey) {
+    if (!code) return (fallbackKey || '').toUpperCase();
+    if (code.startsWith('Key')) return code.slice(3).toUpperCase();
+    if (code.startsWith('Digit')) return code.slice(5);
+    const specialMap = {
+      Space: 'Space',
+      Backquote: '`',
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Backslash: '\\',
+      Semicolon: ';',
+      Quote: "'",
+      Comma: ',',
+      Period: '.',
+      Slash: '/'
+    };
+    return specialMap[code] || code;
+  }
+
+  function formatShortcutLabel(sc) {
+    const parts = [];
+    if (IS_MAC) {
+      if (sc.ctrl) parts.push('⌃');
+      if (sc.alt) parts.push('⌥');
+      if (sc.shift) parts.push('⇧');
+      if (sc.meta) parts.push('⌘');
+    } else {
+      if (sc.ctrl) parts.push('Ctrl');
+      if (sc.alt) parts.push('Alt');
+      if (sc.shift) parts.push('Shift');
+      if (sc.meta) parts.push('Win');
+    }
+    parts.push(codeToKeyLabel(sc.code, sc.code));
+    return parts.join(' + ');
+  }
+
+  async function fetchState() {
+    try {
+      const res = await fetch(`${API_URL}?action=init`, { cache: 'no-store' });
+      const data = await res.json();
+      if (data.ok) {
+        state.plugins = data.plugins || [];
+        state.stats = data.stats || state.stats;
+        state.config = data.config || state.config;
+        if (data.csrf_token) {
+          state.csrfToken = data.csrf_token;
+          window.UP_CSRF_TOKEN = data.csrf_token;
+        }
+        placeNavbarButton(state.config.settings.buttonPosition || 'before-server-panel');
+        updateShortcutLabels();
+        renderModalContent();
+        if (document.getElementById('up-settings-root')) {
+          renderSettingsPage();
+        }
+      }
+    } catch (err) {
+      console.error('[Ulubione] Błąd pobierania danych:', err);
+    }
+  }
+
+  async function persistConfig(customMsg, partial) {
+    try {
+      const csrf = getCsrfToken();
+
+      const formBody = new URLSearchParams();
+      formBody.append('csrf_token', csrf);
+      formBody.append('action', 'save');
+      formBody.append('payload', JSON.stringify(partial || state.config));
+
+      const res = await fetch(`${API_URL}?action=save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: formBody.toString()
+      });
+
+      const rawText = await res.text();
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch (parseErr) {
+        console.error('[Ulubione] Nieoczekiwana odpowiedź serwera:', rawText);
+        showToast('Błąd zapisu: ' + rawText.slice(0, 80));
+        return;
+      }
+
+      if (data.ok && partial) {
+        showToast(customMsg || 'Zapisano');
+      } else if (data.ok) {
+        state.config = data.config;
+        placeNavbarButton(state.config.settings.buttonPosition || 'before-server-panel');
+        updateShortcutLabels();
+        renderModalContent();
+        if (document.getElementById('up-settings-root')) renderSettingsPage();
+        showToast(customMsg || 'Zapisano ustawienia wtyczki Ulubione');
+      } else {
+        showToast('Błąd zapisu: ' + (data.error || 'nieznany'));
+      }
+    } catch (err) {
+      console.error('[Ulubione] Błąd zapisu:', err);
+      showToast('Błąd połączenia z serwerem');
+    }
+  }
+
+  function applyCustomCoords(btn) {
+    const coords = state.config.settings.customCoords || { xPercent: 64.0, yPx: 34 };
+    const docWidth = document.documentElement.clientWidth || window.innerWidth;
+    const xPx = Math.max(8, Math.min(docWidth - (btn.offsetWidth || 130) - 8, (coords.xPercent / 100) * docWidth));
+    const yPx = Math.max(4, coords.yPx);
+    btn.style.left = `${Math.round(xPx)}px`;
+    btn.style.top = `${Math.round(yPx)}px`;
+  }
+
+  function findServerPanelAnchor() {
+    const header = document.getElementById('header') || document.querySelector('header');
+    if (!header) return null;
+
+    const knownSelectors = [
+      '#header .nav-right',
+      '#header .header-right',
+      '#header unraid-user-profile',
+      '#header unraid-header-os-version',
+      '#header .upc-header',
+      '#header #bell'
+    ];
+
+    for (const sel of knownSelectors) {
+      const el = document.querySelector(sel);
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.left > window.innerWidth * 0.35) {
+          return el;
+        }
+      }
+    }
+
+    let bestTarget = null;
+    let minLeft = Infinity;
+
+    function walkNodes(root) {
+      if (!root) return;
+      const children = root.children || [];
+      for (const el of children) {
+        if (el.id === 'up-nav-trigger') continue;
+
+        if (el.shadowRoot) {
+          walkNodes(el.shadowRoot);
+        }
+
+        const rect = el.getBoundingClientRect();
+        const docTop = rect.top + window.scrollY;
+        if (rect.width > 10 && rect.height > 8 && docTop >= 0 && docTop < 95 && rect.left > window.innerWidth * 0.4) {
+          const txt = (el.textContent || '').trim();
+          const isLowerRow = docTop >= 20 || rect.height >= 34;
+          if (isLowerRow && txt.length > 0 && rect.left < minLeft) {
+            minLeft = rect.left;
+            bestTarget = el;
+          }
+        }
+
+        if (el.children && el.children.length > 0) {
+          walkNodes(el);
+        }
+      }
+    }
+
+    walkNodes(header);
+    return bestTarget;
+  }
+
+  function anchorBeforeServerPanel(btn) {
+    document.body.appendChild(btn);
+    const anchor = findServerPanelAnchor();
+    if (!anchor) {
+      btn.style.left = 'auto';
+      btn.style.right = '340px';
+      btn.style.top = '34px';
+      return;
+    }
+
+    const rect = anchor.getBoundingClientRect();
+    const docLeft = rect.left + window.scrollX;
+    const docTop = rect.top + window.scrollY;
+
+    const btnWidth = btn.offsetWidth || 130;
+    const btnHeight = btn.offsetHeight || 32;
+
+    const targetLeft = Math.max(240, Math.round(docLeft - btnWidth - 16));
+    const centerY = rect.height > 44
+      ? docTop + rect.height * 0.66 - btnHeight / 2
+      : docTop + rect.height / 2 - btnHeight / 2;
+
+    btn.style.left = `${targetLeft}px`;
+    btn.style.top = `${Math.max(6, Math.round(centerY))}px`;
+  }
+
+  function startAnchorTracking() {
+    if (state.anchorObserver) return;
+    const header = document.getElementById('header') || document.body;
+    let timer = null;
+    state.anchorObserver = new MutationObserver(() => {
+      if (timer) return; // debounce – nagłówek Unraid aktualizuje się bardzo często
+      timer = setTimeout(() => {
+        timer = null;
+        if (state.config.settings.buttonPosition === 'before-server-panel' && !state.isRepositioning) {
+          const btn = document.getElementById('up-nav-trigger');
+          if (btn) anchorBeforeServerPanel(btn);
+        }
+      }, 200);
+    });
+    state.anchorObserver.observe(header, { childList: true, subtree: true });
+  }
+
+  function placeNavbarButton(position) {
+    let btn = document.getElementById('up-nav-trigger');
+    const scLabel = (state.config.settings.shortcutObj && state.config.settings.shortcutObj.label) || '⌘ + K';
+
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'up-nav-trigger';
+      btn.type = 'button';
+      btn.title = 'Ulubione – szybki dostęp do wtyczek';
+      btn.innerHTML = `<i class="fa fa-star"></i><span>Ulubione</span><kbd id="up-nav-kbd">${escapeHtml(scLabel)}</kbd>`;
+
+      btn.addEventListener('click', (e) => {
+        if (state.isRepositioning || state.justDragged) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        openModal();
+      });
+
+      setupButtonDragging(btn);
+    }
+
+    btn.className = '';
+    btn.removeAttribute('style');
+    btn.classList.add(`pos-${position}`);
+    if (state.isRepositioning) {
+      btn.classList.add('up-reposition-active');
+    }
+
+    if (position === 'before-server-panel') {
+      document.body.appendChild(btn);
+      anchorBeforeServerPanel(btn);
+      startAnchorTracking();
+      setTimeout(() => {
+        if (state.config.settings.buttonPosition === 'before-server-panel' && !state.isRepositioning) {
+          anchorBeforeServerPanel(btn);
+        }
+      }, 350);
+      setTimeout(() => {
+        if (state.config.settings.buttonPosition === 'before-server-panel' && !state.isRepositioning) {
+          anchorBeforeServerPanel(btn);
+        }
+      }, 1100);
+      return;
+    }
+
+    if (position === 'custom') {
+      document.body.appendChild(btn);
+      applyCustomCoords(btn);
+      return;
+    }
+
+    if (position === 'hidden' || position === 'float-bottom-right' || position === 'float-bottom-left') {
+      document.body.appendChild(btn);
+      if (state.isRepositioning) applyCustomCoords(btn);
+      return;
+    }
+
+    if (position === 'main-nav') {
+      const navBar =
+        document.querySelector('#nav-block #nav-item')?.parentElement ||
+        document.querySelector('#nav-block') ||
+        document.querySelector('.tabs');
+      if (navBar) {
+        navBar.appendChild(btn);
+        return;
+      }
+    }
+
+    if (position === 'header-left') {
+      const leftBlock =
+        document.querySelector('#header .logo')?.parentElement ||
+        document.querySelector('#header > div:first-child') ||
+        document.querySelector('#header');
+      if (leftBlock) {
+        leftBlock.appendChild(btn);
+        return;
+      }
+    }
+
+    document.body.appendChild(btn);
+    anchorBeforeServerPanel(btn);
+  }
+
+  function setupButtonDragging(btn) {
+    let dragging = false;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (!state.isRepositioning) return;
+      e.preventDefault();
+      dragging = true;
+      state.justDragged = false;
+      const rect = btn.getBoundingClientRect();
+      offsetX = e.pageX - (rect.left + window.scrollX);
+      offsetY = e.pageY - (rect.top + window.scrollY);
+      btn.setPointerCapture(e.pointerId);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (!dragging || !state.isRepositioning) return;
+      state.justDragged = true;
+
+      const docWidth = document.documentElement.clientWidth || window.innerWidth;
+      const docHeight = Math.max(document.documentElement.scrollHeight, window.innerHeight);
+
+      const maxLeft = docWidth - btn.offsetWidth - 6;
+      const maxTop = docHeight - btn.offsetHeight - 6;
+      const newLeft = Math.max(6, Math.min(maxLeft, e.pageX - offsetX));
+      const newTop = Math.max(4, Math.min(maxTop, e.pageY - offsetY));
+
+      btn.style.left = `${Math.round(newLeft)}px`;
+      btn.style.top = `${Math.round(newTop)}px`;
+
+      state.config.settings.buttonPosition = 'custom';
+      state.config.settings.customCoords = {
+        xPercent: Number(((newLeft / docWidth) * 100).toFixed(2)),
+        yPx: Math.round(newTop)
+      };
+
+      const selPos = document.getElementById('up-opt-position');
+      if (selPos) selPos.value = 'custom';
+    });
+
+    btn.addEventListener('pointerup', (e) => {
+      if (!dragging) return;
+      dragging = false;
+      try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
+      setTimeout(() => { state.justDragged = false; }, 120);
+    });
+  }
+
+  function toggleRepositionMode(forceState) {
+    state.isRepositioning = typeof forceState === 'boolean' ? forceState : !state.isRepositioning;
+    const banner = document.getElementById('up-drag-banner');
+    const toggleBtn = document.getElementById('up-reposition-mode-btn');
+
+    if (banner) banner.style.display = state.isRepositioning ? 'flex' : 'none';
+    if (toggleBtn) toggleBtn.classList.toggle('active', state.isRepositioning);
+
+    if (state.isRepositioning) {
+      const btn = document.getElementById('up-nav-trigger');
+      const docWidth = document.documentElement.clientWidth || window.innerWidth;
+      if (btn && state.config.settings.buttonPosition !== 'custom') {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          state.config.settings.customCoords = {
+            xPercent: Number((((rect.left + window.scrollX) / docWidth) * 100).toFixed(2)),
+            yPx: Math.round(rect.top + window.scrollY)
+          };
+        }
+        state.config.settings.buttonPosition = 'custom';
+        const selPos = document.getElementById('up-opt-position');
+        if (selPos) selPos.value = 'custom';
+      }
+    }
+
+    placeNavbarButton(state.config.settings.buttonPosition);
+  }
+
+  function updateShortcutLabels() {
+    const scLabel = (state.config.settings.shortcutObj && state.config.settings.shortcutObj.label) || '⌘ + K';
+    const navKbd = document.getElementById('up-nav-kbd');
+    const badge = document.getElementById('up-shortcut-badge');
+    const recorder = document.getElementById('up-shortcut-recorder');
+
+    if (navKbd) navKbd.textContent = scLabel;
+    if (badge) badge.textContent = scLabel;
+    if (recorder && !state.isRecordingShortcut) recorder.value = scLabel;
+  }
+
+  function startShortcutRecording() {
+    const recorder = document.getElementById('up-shortcut-recorder');
+    const recordBtn = document.getElementById('up-record-btn');
+    if (!recorder) return;
+
+    state.isRecordingShortcut = true;
+    recorder.classList.add('is-recording');
+    recorder.value = 'Wciśnij skrót...';
+    if (recordBtn) {
+      recordBtn.innerHTML = `<i class="fa fa-circle" style="color: var(--up-accent);"></i><span>Słucham...</span>`;
+    }
+    recorder.focus();
+  }
+
+  function stopShortcutRecording() {
+    const recorder = document.getElementById('up-shortcut-recorder');
+    const recordBtn = document.getElementById('up-record-btn');
+    state.isRecordingShortcut = false;
+    if (recorder) {
+      recorder.classList.remove('is-recording');
+      recorder.value = (state.config.settings.shortcutObj && state.config.settings.shortcutObj.label) || '⌘ + K';
+    }
+    if (recordBtn) {
+      recordBtn.innerHTML = `<i class="fa fa-circle"></i><span>Nagraj</span>`;
+    }
+  }
+
+  function handleShortcutRecordKeydown(e) {
+    if (!state.isRecordingShortcut) return false;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === 'Escape') {
+      stopShortcutRecording();
+      return true;
+    }
+
+    const modifierCodes = new Set([
+      'MetaLeft', 'MetaRight', 'AltLeft', 'AltRight',
+      'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'CapsLock'
+    ]);
+    if (modifierCodes.has(e.code)) {
+      return true;
+    }
+
+    if (!e.metaKey && !e.altKey && !e.ctrlKey) {
+      showToast('Użyj klawisza modyfikującego (np. ⌘ Command, ⌥ Option lub ⌃ Control) + litera');
+      return true;
+    }
+
+    const newShortcut = {
+      meta: !!e.metaKey,
+      alt: !!e.altKey,
+      ctrl: !!e.ctrlKey,
+      shift: !!e.shiftKey,
+      code: e.code,
+      label: ''
+    };
+    newShortcut.label = formatShortcutLabel(newShortcut);
+
+    state.config.settings.shortcutObj = newShortcut;
+    stopShortcutRecording();
+    updateShortcutLabels();
+    showToast(`Nagrano skrót: ${newShortcut.label} (kliknij "Zapisz zmiany")`);
+    return true;
+  }
+
+  function createModalDOM() {
+    if (document.getElementById('up-modal-backdrop')) return;
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'up-modal-backdrop';
+    backdrop.innerHTML = `
+      <div id="up-modal" role="dialog" aria-modal="true" aria-label="Ulubione">
+        <div class="up-modal-search-bar">
+          <i class="fa fa-search"></i>
+          <input type="text" id="up-modal-search" placeholder="Szukaj ulubionej lub dowolnej zainstalowanej wtyczki..." autocomplete="off">
+          <div class="up-modal-controls">
+            <button type="button" id="up-view-grid-btn" class="up-icon-btn" title="Widok siatki"><i class="fa fa-th-large"></i></button>
+            <button type="button" id="up-view-list-btn" class="up-icon-btn" title="Widok listy"><i class="fa fa-list"></i></button>
+            <a href="/Settings/Ulubione" class="up-icon-btn" title="Konfiguruj Ulubione"><i class="fa fa-cog"></i></a>
+            <button type="button" id="up-close-modal-btn" class="up-icon-btn" title="Zamknij (Esc)"><i class="fa fa-times"></i></button>
+          </div>
+        </div>
+        <div id="up-category-tabs" class="up-category-tabs"></div>
+        <div id="up-modal-body" class="up-modal-body"></div>
+        <div class="up-modal-footer">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> nawigacja &nbsp;•&nbsp; <kbd>Enter</kbd> otwórz &nbsp;•&nbsp; <kbd>Esc</kbd> zamknij</span>
+          <a href="/Settings/Ulubione" style="color: var(--up-accent); text-decoration: none; font-weight: 600;">
+            <i class="fa fa-sliders"></i> Zarządzaj wtyczkami
+          </a>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+
+    document.getElementById('up-close-modal-btn').addEventListener('click', closeModal);
+
+    const searchInput = document.getElementById('up-modal-search');
+    searchInput.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value.trim().toLowerCase();
+      state.selectedIndex = 0;
+      renderModalContent();
+    });
+
+    document.getElementById('up-view-grid-btn').addEventListener('click', () => {
+      state.config.settings.viewMode = 'grid';
+      renderModalContent();
+      persistConfig('Zapisano układ katalogu', { settings: { viewMode: 'grid' } });
+    });
+
+    document.getElementById('up-view-list-btn').addEventListener('click', () => {
+      state.config.settings.viewMode = 'list';
+      renderModalContent();
+      persistConfig('Zapisano układ katalogu', { settings: { viewMode: 'list' } });
+    });
+  }
+
+  function openModal() {
+    createModalDOM();
+    const backdrop = document.getElementById('up-modal-backdrop');
+    const input = document.getElementById('up-modal-search');
+    state.isModalOpen = true;
+    state.searchQuery = '';
+    state.selectedIndex = 0;
+    input.value = '';
+    renderModalContent();
+    backdrop.classList.add('up-open');
+    setTimeout(() => input.focus(), 30);
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById('up-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('up-open');
+    }
+    state.isModalOpen = false;
+  }
+
+  function getResolvedFavorites() {
+    const pluginMap = new Map(state.plugins.map(p => [p.id, p]));
+    const resolved = [];
+    for (const fav of state.config.favorites) {
+      const p = pluginMap.get(fav.id);
+      if (p) {
+        resolved.push({
+          ...p,
+          displayTitle: fav.alias || p.title,
+          category: fav.category || 'Ogólne',
+          isFavorite: true
+        });
+      }
+    }
+    return resolved;
+  }
+
+  function pluginMetaLine(item) {
+    const bits = [item.category || item.menu];
+    if (item.hasPage === false) bits.push('bez strony WWW');
+    else bits.push(item.url);
+    return bits.filter(Boolean).join(' • ');
+  }
+
+  function renderModalContent() {
+    const body = document.getElementById('up-modal-body');
+    const tabsContainer = document.getElementById('up-category-tabs');
+    if (!body || !tabsContainer) return;
+
+    const viewMode = state.config.settings.viewMode || 'grid';
+    document.getElementById('up-view-grid-btn')?.classList.toggle('active', viewMode === 'grid');
+    document.getElementById('up-view-list-btn')?.classList.toggle('active', viewMode === 'list');
+
+    const installed = visiblePlugins();
+    const favorites = getResolvedFavorites();
+    const favIds = new Set(favorites.map(f => f.id));
+    const q = state.searchQuery;
+
+    const categories = ['ALL', ...new Set(favorites.map(f => f.category)), INSTALLED_TAB];
+    if (!categories.includes(state.activeCategory)) {
+      state.activeCategory = 'ALL';
+    }
+
+    tabsContainer.innerHTML = categories.map(cat => {
+      let label;
+      if (cat === 'ALL') label = `Wszystkie ulubione (${favorites.length})`;
+      else if (cat === INSTALLED_TAB) label = `Zainstalowane wtyczki (${installed.length})`;
+      else label = escapeHtml(cat);
+      const activeCls = state.activeCategory === cat ? 'active' : '';
+      return `<button type="button" class="up-cat-pill ${activeCls}" data-cat="${escapeHtml(cat)}">${label}</button>`;
+    }).join('');
+
+    tabsContainer.querySelectorAll('.up-cat-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        state.activeCategory = pill.dataset.cat;
+        state.selectedIndex = 0;
+        renderModalContent();
+      });
+    });
+
+    const matchesQuery = (p, extra) => !q ||
+      p.title.toLowerCase().includes(q) ||
+      p.plugin.toLowerCase().includes(q) ||
+      (extra || '').toLowerCase().includes(q);
+
+    const showInstalledTab = state.activeCategory === INSTALLED_TAB;
+    let filteredFavs = [];
+    let otherMatches = [];
+
+    if (showInstalledTab) {
+      otherMatches = installed
+        .filter(p => matchesQuery(p, p.menu))
+        .map(p => ({ ...p, displayTitle: p.title, category: p.menu, isFavorite: favIds.has(p.id) }));
+    } else {
+      filteredFavs = favorites.filter(item => {
+        const matchesCat = state.activeCategory === 'ALL' || item.category === state.activeCategory;
+        return matchesCat && (!q ||
+          item.displayTitle.toLowerCase().includes(q) ||
+          item.title.toLowerCase().includes(q) ||
+          item.plugin.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q));
+      });
+      if (q.length > 0) {
+        otherMatches = installed
+          .filter(p => !favIds.has(p.id) && matchesQuery(p, p.menu))
+          .map(p => ({ ...p, displayTitle: p.title, category: p.menu, isFavorite: false }));
+      }
+    }
+
+    const combinedList = [...filteredFavs, ...otherMatches];
+    if (state.selectedIndex >= combinedList.length) {
+      state.selectedIndex = Math.max(0, combinedList.length - 1);
+    }
+
+    const targetAttr = state.config.settings.openInNewTab ? ' target="_blank" rel="noopener"' : '';
+    let globalIdx = 0;
+
+    const renderTiles = (items) => items.map(item => {
+      const idx = globalIdx++;
+      const selectedCls = idx === state.selectedIndex ? 'up-selected' : '';
+      const star = item.isFavorite && showInstalledTab ? '<i class="fa fa-star up-tile-star" title="Ulubiona"></i>' : '';
+      return `
+        <a href="${escapeHtml(safeUrl(item.url))}" class="up-plugin-tile ${selectedCls}" data-idx="${idx}"${targetAttr}>
+          <div class="up-plugin-icon">${renderIconHtml(item.icon)}</div>
+          <div class="up-plugin-info">
+            <div class="up-plugin-title">${escapeHtml(item.displayTitle)}</div>
+            <div class="up-plugin-meta">${escapeHtml(pluginMetaLine(item))}</div>
+          </div>
+          ${star}
+        </a>
+      `;
+    }).join('');
+
+    let html = '';
+    if (filteredFavs.length > 0) {
+      html += `<div class="up-section-label">Ulubione</div>`;
+      html += `<div class="up-items-container view-${viewMode}">${renderTiles(filteredFavs)}</div>`;
+    } else if (!q && !showInstalledTab) {
+      html += `
+        <div class="up-empty-state">
+          <p><i class="fa fa-star-o fa-2x" style="color: var(--up-accent); margin-bottom: 8px;"></i></p>
+          <p>Nie masz jeszcze dodanych żadnych ulubionych wtyczek.</p>
+          <p>Zacznij wpisywać nazwę powyżej, otwórz zakładkę <strong>Zainstalowane wtyczki</strong> lub przejdź do <a href="/Settings/Ulubione" style="color: var(--up-accent);">Ustawień</a>, aby przypiąć swoje wtyczki.</p>
+        </div>
+      `;
+    }
+
+    if (otherMatches.length > 0) {
+      const label = showInstalledTab ? 'Wszystkie zainstalowane wtyczki' : 'Pozostałe zainstalowane wtyczki';
+      html += `<div class="up-section-label" style="margin-top: ${filteredFavs.length ? 16 : 2}px;">${label}</div>`;
+      html += `<div class="up-items-container view-${viewMode}">${renderTiles(otherMatches)}</div>`;
+    }
+
+    if (!html || (q && combinedList.length === 0)) {
+      html = `<div class="up-empty-state">Brak wyników dla „${escapeHtml(state.searchQuery)}”.</div>`;
+    }
+
+    body.innerHTML = html;
+
+    body.querySelectorAll('.up-plugin-tile').forEach(tile => {
+      tile.addEventListener('mouseenter', () => {
+        state.selectedIndex = Number(tile.dataset.idx);
+        body.querySelectorAll('.up-plugin-tile').forEach(t => t.classList.remove('up-selected'));
+        tile.classList.add('up-selected');
+      });
+    });
+  }
+
+  function handleGlobalKeydown(e) {
+    if (handleShortcutRecordKeydown(e)) {
+      return;
+    }
+
+    const sc = state.config.settings.shortcutObj;
+    if (sc && sc.code) {
+      const matchesModifiers =
+        !!e.metaKey === !!sc.meta &&
+        !!e.altKey === !!sc.alt &&
+        !!e.ctrlKey === !!sc.ctrl &&
+        !!e.shiftKey === !!sc.shift;
+
+      if (matchesModifiers && e.code === sc.code) {
+        e.preventDefault();
+        e.stopPropagation();
+        state.isModalOpen ? closeModal() : openModal();
+        return;
+      }
+    }
+
+    if (!state.isModalOpen) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+      return;
+    }
+
+    const tiles = document.querySelectorAll('#up-modal-body .up-plugin-tile');
+    if (tiles.length === 0) return;
+
+    const searchEmpty = !(document.getElementById('up-modal-search')?.value);
+    const horiz = (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !searchEmpty;
+    if (horiz) return; // nie przejmuj kursora w polu wyszukiwania
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      state.selectedIndex = (state.selectedIndex + 1) % tiles.length;
+      updateModalSelection(tiles);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      state.selectedIndex = (state.selectedIndex - 1 + tiles.length) % tiles.length;
+      updateModalSelection(tiles);
+    } else if (e.key === 'Enter') {
+      const activeTile = tiles[state.selectedIndex];
+      if (activeTile) {
+        e.preventDefault();
+        activeTile.click();
+      }
+    }
+  }
+
+  function updateModalSelection(tiles) {
+    tiles.forEach((t, i) => {
+      const isSel = i === state.selectedIndex;
+      t.classList.toggle('up-selected', isSel);
+      if (isSel) t.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function renderSettingsPage() {
+    const root = document.getElementById('up-settings-root');
+    if (!root) return;
+
+    const selPos = document.getElementById('up-opt-position');
+    const chkNewTab = document.getElementById('up-opt-newtab');
+    const selView = document.getElementById('up-opt-viewmode');
+    const recorder = document.getElementById('up-shortcut-recorder');
+
+    if (selPos) selPos.value = state.config.settings.buttonPosition || 'before-server-panel';
+    if (chkNewTab) chkNewTab.checked = !!state.config.settings.openInNewTab;
+    const chkSys = document.getElementById('up-opt-showsystem');
+    if (chkSys) chkSys.checked = !!state.config.settings.showSystem;
+    if (selView) selView.value = state.config.settings.viewMode || 'grid';
+    if (recorder && state.config.settings.shortcutObj) {
+      recorder.value = state.config.settings.shortcutObj.label || '⌘ + K';
+    }
+
+    renderAvailablePluginsList();
+    renderFavoritesSortableList();
+  }
+
+  function renderAvailablePluginsList() {
+    const container = document.getElementById('up-available-list');
+    const countEl = document.getElementById('up-available-count');
+    const searchInput = document.getElementById('up-available-search');
+    if (!container) return;
+
+    const filter = (searchInput?.value || '').trim().toLowerCase();
+    const favSet = new Set(state.config.favorites.map(f => f.id));
+    const all = visiblePlugins();
+
+    const filtered = all.filter(p =>
+      !filter ||
+      p.title.toLowerCase().includes(filter) ||
+      p.plugin.toLowerCase().includes(filter) ||
+      p.menu.toLowerCase().includes(filter)
+    );
+
+    if (countEl) countEl.textContent = String(all.length);
+
+    if (filtered.length === 0) {
+      container.innerHTML = `<div class="up-empty-state">${all.length ? 'Brak wyników wyszukiwania.' : 'Nie znaleziono żadnych wtyczek.'}</div>`;
+      return;
+    }
+
+    container.innerHTML = filtered.map(p => {
+      const isFav = favSet.has(p.id);
+      const metaBits = [p.hasPage === false ? 'bez strony WWW' : p.url];
+      if (p.version) metaBits.push('v' + p.version);
+      if (p.system) metaBits.push('systemowa');
+      return `
+        <div class="up-avail-row">
+          <div class="up-plugin-icon">${renderIconHtml(p.icon)}</div>
+          <div class="up-plugin-info">
+            <div class="up-plugin-title">${escapeHtml(p.title)}</div>
+            <div class="up-plugin-meta">${escapeHtml(metaBits.join(' • '))}</div>
+          </div>
+          <button type="button" class="up-star-toggle ${isFav ? 'is-fav' : ''}" data-id="${escapeHtml(p.id)}" title="${isFav ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}">
+            <i class="fa ${isFav ? 'fa-star' : 'fa-star-o'}"></i>
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.up-star-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        const idx = state.config.favorites.findIndex(f => f.id === id);
+        if (idx >= 0) {
+          state.config.favorites.splice(idx, 1);
+        } else {
+          state.config.favorites.push({ id, alias: '', category: 'Ogólne' });
+        }
+        renderAvailablePluginsList();
+        renderFavoritesSortableList();
+      });
+    });
+  }
+
+  function renderFavoritesSortableList() {
+    const container = document.getElementById('up-favorites-sortable');
+    const countEl = document.getElementById('up-fav-count');
+    if (!container) return;
+
+    const pluginMap = new Map(state.plugins.map(p => [p.id, p]));
+    if (countEl) countEl.textContent = String(state.config.favorites.length);
+
+    if (state.config.favorites.length === 0) {
+      container.innerHTML = `<div class="up-empty-state">Brak wybranych wtyczek. Kliknij gwiazdkę przy wtyczce po lewej stronie, aby dodać ją do katalogu.</div>`;
+      return;
+    }
+
+    container.innerHTML = state.config.favorites.map((fav, index) => {
+      const meta = pluginMap.get(fav.id);
+      const origTitle = meta ? meta.title : fav.id;
+      const iconHtml = meta ? renderIconHtml(meta.icon) : '<i class="fa fa-puzzle-piece"></i>';
+
+      return `
+        <div class="up-fav-row" draggable="true" data-index="${index}">
+          <span class="up-drag-handle" title="Przeciągnij, aby zmienić kolejność"><i class="fa fa-bars"></i></span>
+          <div class="up-plugin-icon">${iconHtml}</div>
+          <div class="up-fav-fields">
+            <input type="text" class="up-input up-alias-input" data-index="${index}" value="${escapeHtml(fav.alias)}" placeholder="Alias (domyślnie: ${escapeHtml(origTitle)})">
+            <input type="text" class="up-input up-cat-input" data-index="${index}" value="${escapeHtml(fav.category)}" placeholder="Kategoria (np. System, Sieć)">
+          </div>
+          <button type="button" class="up-remove-btn" data-index="${index}" title="Usuń z ulubionych">
+            <i class="fa fa-trash"></i>
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.up-alias-input').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        state.config.favorites[Number(e.target.dataset.index)].alias = e.target.value;
+      });
+    });
+
+    container.querySelectorAll('.up-cat-input').forEach(inp => {
+      inp.addEventListener('input', (e) => {
+        state.config.favorites[Number(e.target.dataset.index)].category = e.target.value;
+      });
+    });
+
+    container.querySelectorAll('.up-remove-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.config.favorites.splice(Number(btn.dataset.index), 1);
+        renderAvailablePluginsList();
+        renderFavoritesSortableList();
+      });
+    });
+
+    container.querySelectorAll('.up-fav-row').forEach(row => {
+      row.addEventListener('dragstart', (e) => {
+        state.dragSrcIndex = Number(row.dataset.index);
+        row.classList.add('up-dragging');
+        e.dataTransfer.effectAllowed = 'move';
+      });
+
+      row.addEventListener('dragend', () => {
+        row.classList.remove('up-dragging');
+        container.querySelectorAll('.up-fav-row').forEach(r => r.classList.remove('up-drag-over'));
+      });
+
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        row.classList.add('up-drag-over');
+      });
+
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('up-drag-over');
+      });
+
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const targetIndex = Number(row.dataset.index);
+        if (state.dragSrcIndex !== null && state.dragSrcIndex !== targetIndex) {
+          const [movedItem] = state.config.favorites.splice(state.dragSrcIndex, 1);
+          state.config.favorites.splice(targetIndex, 0, movedItem);
+          renderFavoritesSortableList();
+        }
+      });
+    });
+  }
+
+  function bindSettingsEvents() {
+    const recorder = document.getElementById('up-shortcut-recorder');
+    const recordBtn = document.getElementById('up-record-btn');
+    if (recorder) {
+      recorder.addEventListener('click', startShortcutRecording);
+      recorder.addEventListener('blur', () => {
+        if (state.isRecordingShortcut) stopShortcutRecording();
+      });
+    }
+    if (recordBtn) {
+      recordBtn.addEventListener('mousedown', (e) => e.preventDefault()); // nie odbieraj fokusu polu nagrywania
+      recordBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.isRecordingShortcut ? stopShortcutRecording() : startShortcutRecording();
+      });
+    }
+
+    const selPos = document.getElementById('up-opt-position');
+    if (selPos) {
+      selPos.addEventListener('change', () => {
+        if (selPos.value === 'custom') {
+          toggleRepositionMode(true); // zapamiętuje bieżące współrzędne przycisku przed przełączeniem
+        } else {
+          state.config.settings.buttonPosition = selPos.value;
+          toggleRepositionMode(false);
+          placeNavbarButton(selPos.value);
+        }
+      });
+    }
+
+    const reposBtn = document.getElementById('up-reposition-mode-btn');
+    if (reposBtn) {
+      reposBtn.addEventListener('click', () => toggleRepositionMode());
+    }
+
+    const finishDragBtn = document.getElementById('up-finish-drag-btn');
+    if (finishDragBtn) {
+      finishDragBtn.addEventListener('click', () => {
+        toggleRepositionMode(false);
+        persistConfig('Zapisano nową pozycję przycisku');
+      });
+    }
+
+    const saveBtn = document.getElementById('up-save-settings-btn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        if (state.isRepositioning) toggleRepositionMode(false);
+        state.config.settings.buttonPosition = document.getElementById('up-opt-position')?.value || 'before-server-panel';
+        state.config.settings.openInNewTab = !!document.getElementById('up-opt-newtab')?.checked;
+        state.config.settings.showSystem = !!document.getElementById('up-opt-showsystem')?.checked;
+        state.config.settings.viewMode = document.getElementById('up-opt-viewmode')?.value || 'grid';
+        persistConfig();
+      });
+    }
+
+    const openModalBtn = document.getElementById('up-open-modal-btn');
+    if (openModalBtn) {
+      openModalBtn.addEventListener('click', openModal);
+    }
+
+    const chkSys = document.getElementById('up-opt-showsystem');
+    if (chkSys) {
+      chkSys.addEventListener('change', () => {
+        state.config.settings.showSystem = chkSys.checked;
+        renderAvailablePluginsList();
+        renderModalContent();
+      });
+    }
+
+    const availSearch = document.getElementById('up-available-search');
+    if (availSearch) {
+      availSearch.addEventListener('input', renderAvailablePluginsList);
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    const pos = state.config.settings.buttonPosition;
+    const btn = document.getElementById('up-nav-trigger');
+    if (!btn) return;
+    if (pos === 'before-server-panel' && !state.isRepositioning) {
+      anchorBeforeServerPanel(btn);
+    } else if (pos === 'custom') {
+      applyCustomCoords(btn);
+    }
+  });
+
+  document.addEventListener('DOMContentLoaded', () => {
+    placeNavbarButton(state.config.settings.buttonPosition);
+    createModalDOM();
+    bindSettingsEvents();
+    fetchState();
+  });
+
+  document.addEventListener('keydown', handleGlobalKeydown, true);
+})();
+]]></INLINE>
+</FILE>
+
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+rm -rf "&emhttp;"
+# Konfiguracja (ulubione) w &config; jest ZACHOWANA – usuń ją ręcznie, jeśli nie jest już potrzebna.
+echo "Wtyczka Ulubione została usunięta. Konfiguracja pozostała w &config;"
+</INLINE>
+</FILE>
+
+</PLUGIN>
