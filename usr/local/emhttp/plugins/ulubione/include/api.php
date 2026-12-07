@@ -47,8 +47,19 @@ if ($action === 'init') {
 }
 
 if ($action === 'save' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-    $sent = (string)($_POST['csrf_token'] ?? '');
-    if ($systemCsrf !== '' && !hash_equals($systemCsrf, $sent)) {
+    // Rdzeń Unraid (local_prepend.php) sam weryfikuje i USUWA $_POST['csrf_token'] przed
+    // uruchomieniem naszego skryptu – dlatego token jest dodatkowo wysyłany w nagłówku
+    // X-Ulubione-Csrf i w polu up_csrf, które rdzeń zostawia nietknięte.
+    $sentCandidates = array_filter([
+        (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
+        (string)($_POST['up_csrf'] ?? ''),
+        (string)($_POST['csrf_token'] ?? ''),
+    ], fn($t) => $t !== '');
+    $csrfOk = false;
+    foreach ($sentCandidates as $t) {
+        if ($systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
+    }
+    if ($systemCsrf !== '' && !$csrfOk) {
         upRespond(['ok' => false, 'error' => 'Nieprawidłowy token CSRF – odśwież stronę.'], 403);
     }
 

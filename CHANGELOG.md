@@ -3,6 +3,14 @@
 Wersjonowanie zgodne z konwencją Unraid (`RRRR.MM.DD`, rosnące datami), dzięki czemu
 mechanizm *Check for Updates* poprawnie wykrywa nowe wydania.
 
+## 2026.12.07
+
+### Naprawione
+- **„Błąd zapisu: Nieprawidłowy token CSRF – odśwież stronę.”** – rdzeń Unraid sam weryfikuje `csrf_token`
+  i usuwa go z `$_POST` przed uruchomieniem skryptu wtyczki, więc `api.php` widział pusty token i odrzucał każdy zapis.
+  Token jest teraz wysyłany także w nagłówku `X-Ulubione-Csrf` i polu `up_csrf`, a serwer porównuje go (`hash_equals`)
+  z `csrf_token` z `var.ini`.
+
 ## 2026.12.06
 
 ### Naprawione

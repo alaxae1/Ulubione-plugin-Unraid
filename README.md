@@ -64,6 +64,11 @@ xmllint --noout ulubione.plg
 ```
 Nigdy nie edytuj `ulubione.plg` ręcznie – CI porównuje go ze źródłami.
 
+## 🔐 Zapis i token CSRF
+Rdzeń Unraid weryfikuje `csrf_token` w każdym POST i usuwa go z `$_POST` przed uruchomieniem skryptu wtyczki.
+Dlatego Ulubione wysyła token dodatkowo w nagłówku `X-Ulubione-Csrf` i polu `up_csrf` (od wersji 2026.12.07);
+`api.php` porównuje je z `csrf_token` z `/var/local/emhttp/var.ini` przez `hash_equals`.
+
 ## 🔄 Aktualizacja wtyczki
 Wtyczka wspiera wbudowany mechanizm aktualizacji Unraid (**Plugins → Check for Updates**). Nowe wydanie wymaga:
 1. podbicia numeru w pliku `VERSION` (format `RRRR.MM.DD`, rosnący – tego wymaga porównywanie wersji w Unraid),
