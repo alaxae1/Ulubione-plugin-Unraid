@@ -182,8 +182,8 @@
       try {
         data = JSON.parse(rawText);
       } catch (parseErr) {
-        console.error('[Ulubione] Nieoczekiwana odpowiedź serwera:', rawText);
-        showToast('Błąd zapisu: ' + rawText.slice(0, 80));
+        console.error('[Ulubione] Nieoczekiwana odpowiedź serwera (HTTP ' + res.status + '):', rawText);
+        showToast('Błąd zapisu (HTTP ' + res.status + '): ' + rawText.slice(0, 80));
         return;
       }
 
@@ -198,6 +198,7 @@
         showToast(customMsg || 'Zapisano ustawienia wtyczki Ulubione');
       } else {
         showToast('Błąd zapisu: ' + (data.error || 'nieznany'));
+        console.error('[Ulubione] Zapis odrzucony (HTTP ' + res.status + '):', data);
       }
     } catch (err) {
       console.error('[Ulubione] Błąd zapisu:', err);

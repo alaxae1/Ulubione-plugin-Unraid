@@ -3,6 +3,16 @@
 Wersjonowanie zgodne z konwencją Unraid (`RRRR.MM.DD`, rosnące datami), dzięki czemu
 mechanizm *Check for Updates* poprawnie wykrywa nowe wydania.
 
+## 2026.12.08
+
+### Naprawione
+- **Nadal „Nieprawidłowy token CSRF – odśwież stronę.”** – rdzeń Unraid (`local_prepend.php`) już weryfikuje `csrf_token`
+  każdego POST (i zwraca własny błąd 403, gdy token jest zły), więc drugie porównanie w `api.php` było zbędne i
+  odrzucało prawidłowe zapisy. Gdy działa mechanizm rdzenia, wtyczka polega na nim; własna weryfikacja
+  zostaje tylko jako zabezpieczenie poza Unraid.
+- Komunikat błędu zawiera diagnostykę (które pola z tokenem dotarły – bez ujawniania wartości) i jest logowany w syslogu
+  (`logger -t ulubione`); toast pokazuje kod HTTP, a konsola przeglądarki pełną odpowiedź.
+
 ## 2026.12.07
 
 ### Naprawione

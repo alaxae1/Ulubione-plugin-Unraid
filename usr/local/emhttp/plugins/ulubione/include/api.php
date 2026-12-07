@@ -47,20 +47,31 @@ if ($action === 'init') {
 }
 
 if ($action === 'save' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-    // Rdzeń Unraid (local_prepend.php) sam weryfikuje i USUWA $_POST['csrf_token'] przed
-    // uruchomieniem naszego skryptu – dlatego token jest dodatkowo wysyłany w nagłówku
-    // X-Ulubione-Csrf i w polu up_csrf, które rdzeń zostawia nietknięte.
-    $sentCandidates = array_filter([
-        (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
-        (string)($_POST['up_csrf'] ?? ''),
-        (string)($_POST['csrf_token'] ?? ''),
-    ], fn($t) => $t !== '');
-    $csrfOk = false;
-    foreach ($sentCandidates as $t) {
-        if ($systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
-    }
-    if ($systemCsrf !== '' && !$csrfOk) {
-        upRespond(['ok' => false, 'error' => 'Nieprawidłowy token CSRF – odśwież stronę.'], 403);
+    // Rdzeń Unraid (local_prepend.php, auto_prepend_file) weryfikuje csrf_token każdego POST
+    // (hash_equals) i kończy żądanie błędem 403, a po sukcesie USUWA token z $_POST.
+    // Gdy ten mechanizm działa (istnieje csrf_terminate), żądanie jest już zweryfikowane i nie
+    // porównujemy tokenu drugi raz – to właśnie drugie porównanie odrzucało prawidłowe zapisy.
+    // Poza Unraid (np. testy) sprawdzamy token sami: nagłówek, pole up_csrf lub csrf_token.
+    $coreChecked = function_exists('csrf_terminate');
+    if (!$coreChecked) {
+        $given = [
+            'header' => (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
+            'up_csrf' => (string)($_POST['up_csrf'] ?? ''),
+            'csrf_token' => (string)($_POST['csrf_token'] ?? ''),
+        ];
+        $csrfOk = false;
+        foreach ($given as $t) {
+            if ($t !== '' && $systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
+        }
+        if ($systemCsrf !== '' && !$csrfOk) {
+            $diag = sprintf('serwer=%s, nagłówek=%s, up_csrf=%s, csrf_token=%s',
+                $systemCsrf === '' ? 'brak' : 'ok',
+                $given['header'] === '' ? 'brak' : 'jest',
+                $given['up_csrf'] === '' ? 'brak' : 'jest',
+                $given['csrf_token'] === '' ? 'brak' : 'jest');
+            @exec('logger -t ulubione ' . escapeshellarg('CSRF odrzucony: ' . $diag));
+            upRespond(['ok' => false, 'error' => "Nieprawidłowy token CSRF – odśwież stronę (Ctrl+Shift+R). Diagnostyka: $diag"], 403);
+        }
     }
 
     $rawInput = $_POST['payload'] ?? file_get_contents('php://input');

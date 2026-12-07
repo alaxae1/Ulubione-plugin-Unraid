@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "ulubione">
   <!ENTITY author    "alaxae1">
-  <!ENTITY version   "2026.12.07">
+  <!ENTITY version   "2026.12.08">
   <!ENTITY launch    "Settings/Ulubione">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/alaxae1/Ulubione-plugin-Unraid/main">
   <!ENTITY pluginURL "&gitURL;/ulubione.plg">
@@ -13,6 +13,16 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="https://github.com/alaxae1/Ulubione-plugin-Unraid/issues" icon="star" min="6.10.0">
 
 <CHANGES>
+###2026.12.08
+
+Naprawione:
+- **Nadal „Nieprawidłowy token CSRF – odśwież stronę.”** – rdzeń Unraid (`local_prepend.php`) już weryfikuje `csrf_token`
+  każdego POST (i zwraca własny błąd 403, gdy token jest zły), więc drugie porównanie w `api.php` było zbędne i
+  odrzucało prawidłowe zapisy. Gdy działa mechanizm rdzenia, wtyczka polega na nim; własna weryfikacja
+  zostaje tylko jako zabezpieczenie poza Unraid.
+- Komunikat błędu zawiera diagnostykę (które pola z tokenem dotarły – bez ujawniania wartości) i jest logowany w syslogu
+  (`logger -t ulubione`); toast pokazuje kod HTTP, a konsola przeglądarki pełną odpowiedź.
+
 ###2026.12.07
 
 Naprawione:
@@ -84,7 +94,7 @@ rm -f "/var/log/plugins/plugin.favorites.plg"
 Link="nav-user"
 ---
 <?php
-$upVersion = '2026.12.07';
+$upVersion = '2026.12.08';
 $upCsrf = json_encode((string)($var['csrf_token'] ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
 ?>
 <link rel="stylesheet" href="/plugins/ulubione/assets/style.css?v=<?= $upVersion ?>">
@@ -636,20 +646,31 @@ if ($action === 'init') {
 }
 
 if ($action === 'save' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-    // Rdzeń Unraid (local_prepend.php) sam weryfikuje i USUWA $_POST['csrf_token'] przed
-    // uruchomieniem naszego skryptu – dlatego token jest dodatkowo wysyłany w nagłówku
-    // X-Ulubione-Csrf i w polu up_csrf, które rdzeń zostawia nietknięte.
-    $sentCandidates = array_filter([
-        (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
-        (string)($_POST['up_csrf'] ?? ''),
-        (string)($_POST['csrf_token'] ?? ''),
-    ], fn($t) => $t !== '');
-    $csrfOk = false;
-    foreach ($sentCandidates as $t) {
-        if ($systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
-    }
-    if ($systemCsrf !== '' && !$csrfOk) {
-        upRespond(['ok' => false, 'error' => 'Nieprawidłowy token CSRF – odśwież stronę.'], 403);
+    // Rdzeń Unraid (local_prepend.php, auto_prepend_file) weryfikuje csrf_token każdego POST
+    // (hash_equals) i kończy żądanie błędem 403, a po sukcesie USUWA token z $_POST.
+    // Gdy ten mechanizm działa (istnieje csrf_terminate), żądanie jest już zweryfikowane i nie
+    // porównujemy tokenu drugi raz – to właśnie drugie porównanie odrzucało prawidłowe zapisy.
+    // Poza Unraid (np. testy) sprawdzamy token sami: nagłówek, pole up_csrf lub csrf_token.
+    $coreChecked = function_exists('csrf_terminate');
+    if (!$coreChecked) {
+        $given = [
+            'header' => (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
+            'up_csrf' => (string)($_POST['up_csrf'] ?? ''),
+            'csrf_token' => (string)($_POST['csrf_token'] ?? ''),
+        ];
+        $csrfOk = false;
+        foreach ($given as $t) {
+            if ($t !== '' && $systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
+        }
+        if ($systemCsrf !== '' && !$csrfOk) {
+            $diag = sprintf('serwer=%s, nagłówek=%s, up_csrf=%s, csrf_token=%s',
+                $systemCsrf === '' ? 'brak' : 'ok',
+                $given['header'] === '' ? 'brak' : 'jest',
+                $given['up_csrf'] === '' ? 'brak' : 'jest',
+                $given['csrf_token'] === '' ? 'brak' : 'jest');
+            @exec('logger -t ulubione ' . escapeshellarg('CSRF odrzucony: ' . $diag));
+            upRespond(['ok' => false, 'error' => "Nieprawidłowy token CSRF – odśwież stronę (Ctrl+Shift+R). Diagnostyka: $diag"], 403);
+        }
     }
 
     $rawInput = $_POST['payload'] ?? file_get_contents('php://input');
@@ -1977,8 +1998,8 @@ upRespond(['ok' => false, 'error' => 'Nieznana akcja.'], 400);
       try {
         data = JSON.parse(rawText);
       } catch (parseErr) {
-        console.error('[Ulubione] Nieoczekiwana odpowiedź serwera:', rawText);
-        showToast('Błąd zapisu: ' + rawText.slice(0, 80));
+        console.error('[Ulubione] Nieoczekiwana odpowiedź serwera (HTTP ' + res.status + '):', rawText);
+        showToast('Błąd zapisu (HTTP ' + res.status + '): ' + rawText.slice(0, 80));
         return;
       }
 
@@ -1993,6 +2014,7 @@ upRespond(['ok' => false, 'error' => 'Nieznana akcja.'], 400);
         showToast(customMsg || 'Zapisano ustawienia wtyczki Ulubione');
       } else {
         showToast('Błąd zapisu: ' + (data.error || 'nieznany'));
+        console.error('[Ulubione] Zapis odrzucony (HTTP ' + res.status + '):', data);
       }
     } catch (err) {
       console.error('[Ulubione] Błąd zapisu:', err);
