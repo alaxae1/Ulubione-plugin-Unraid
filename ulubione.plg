@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "ulubione">
   <!ENTITY author    "alaxae1">
-  <!ENTITY version   "2026.12.06">
+  <!ENTITY version   "2026.12.07">
   <!ENTITY launch    "Settings/Ulubione">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/alaxae1/Ulubione-plugin-Unraid/main">
   <!ENTITY pluginURL "&gitURL;/ulubione.plg">
@@ -13,6 +13,14 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" support="https://github.com/alaxae1/Ulubione-plugin-Unraid/issues" icon="star" min="6.10.0">
 
 <CHANGES>
+###2026.12.07
+
+Naprawione:
+- **„Błąd zapisu: Nieprawidłowy token CSRF – odśwież stronę.”** – rdzeń Unraid sam weryfikuje `csrf_token`
+  i usuwa go z `$_POST` przed uruchomieniem skryptu wtyczki, więc `api.php` widział pusty token i odrzucał każdy zapis.
+  Token jest teraz wysyłany także w nagłówku `X-Ulubione-Csrf` i polu `up_csrf`, a serwer porównuje go (`hash_equals`)
+  z `csrf_token` z `var.ini`.
+
 ###2026.12.06
 
 Naprawione:
@@ -76,7 +84,7 @@ rm -f "/var/log/plugins/plugin.favorites.plg"
 Link="nav-user"
 ---
 <?php
-$upVersion = '2026.12.06';
+$upVersion = '2026.12.07';
 $upCsrf = json_encode((string)($var['csrf_token'] ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
 ?>
 <link rel="stylesheet" href="/plugins/ulubione/assets/style.css?v=<?= $upVersion ?>">
@@ -628,8 +636,19 @@ if ($action === 'init') {
 }
 
 if ($action === 'save' && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-    $sent = (string)($_POST['csrf_token'] ?? '');
-    if ($systemCsrf !== '' && !hash_equals($systemCsrf, $sent)) {
+    // Rdzeń Unraid (local_prepend.php) sam weryfikuje i USUWA $_POST['csrf_token'] przed
+    // uruchomieniem naszego skryptu – dlatego token jest dodatkowo wysyłany w nagłówku
+    // X-Ulubione-Csrf i w polu up_csrf, które rdzeń zostawia nietknięte.
+    $sentCandidates = array_filter([
+        (string)($_SERVER['HTTP_X_ULUBIONE_CSRF'] ?? ''),
+        (string)($_POST['up_csrf'] ?? ''),
+        (string)($_POST['csrf_token'] ?? ''),
+    ], fn($t) => $t !== '');
+    $csrfOk = false;
+    foreach ($sentCandidates as $t) {
+        if ($systemCsrf !== '' && hash_equals($systemCsrf, $t)) { $csrfOk = true; break; }
+    }
+    if ($systemCsrf !== '' && !$csrfOk) {
         upRespond(['ok' => false, 'error' => 'Nieprawidłowy token CSRF – odśwież stronę.'], 403);
     }
 
@@ -1939,6 +1958,7 @@ upRespond(['ok' => false, 'error' => 'Nieznana akcja.'], 400);
 
       const formBody = new URLSearchParams();
       formBody.append('csrf_token', csrf);
+      formBody.append('up_csrf', csrf);
       formBody.append('action', 'save');
       formBody.append('payload', JSON.stringify(partial || state.config));
 
@@ -1946,7 +1966,8 @@ upRespond(['ok' => false, 'error' => 'Nieznana akcja.'], 400);
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest'
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Ulubione-Csrf': csrf
         },
         body: formBody.toString()
       });

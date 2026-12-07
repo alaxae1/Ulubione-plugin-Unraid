@@ -163,6 +163,7 @@
 
       const formBody = new URLSearchParams();
       formBody.append('csrf_token', csrf);
+      formBody.append('up_csrf', csrf);
       formBody.append('action', 'save');
       formBody.append('payload', JSON.stringify(partial || state.config));
 
@@ -170,7 +171,8 @@
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest'
+          'X-Requested-With': 'XMLHttpRequest',
+          'X-Ulubione-Csrf': csrf
         },
         body: formBody.toString()
       });
